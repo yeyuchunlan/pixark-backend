@@ -7,6 +7,7 @@ import com.yeyuchunlan.pixarkbackend.common.BaseResponse;
 import com.yeyuchunlan.pixarkbackend.common.DeleteRequest;
 import com.yeyuchunlan.pixarkbackend.common.ResultUtils;
 import com.yeyuchunlan.pixarkbackend.config.GuestPictureProperties;
+import com.yeyuchunlan.pixarkbackend.constant.PictureCategoryConstant;
 import com.yeyuchunlan.pixarkbackend.constant.UserConstant;
 import com.yeyuchunlan.pixarkbackend.exception.BusinessException;
 import com.yeyuchunlan.pixarkbackend.exception.ErrorCode;
@@ -17,9 +18,11 @@ import com.yeyuchunlan.pixarkbackend.model.entity.Picture;
 import com.yeyuchunlan.pixarkbackend.model.entity.Space;
 import com.yeyuchunlan.pixarkbackend.model.entity.User;
 import com.yeyuchunlan.pixarkbackend.model.enums.PictureReviewStatusEnum;
+import com.yeyuchunlan.pixarkbackend.model.vo.picture.AiPictureInfoTaskVO;
 import com.yeyuchunlan.pixarkbackend.model.vo.picture.ImageSearchTaskVO;
 import com.yeyuchunlan.pixarkbackend.model.vo.picture.PictureTagCategory;
 import com.yeyuchunlan.pixarkbackend.model.vo.picture.PictureVO;
+import com.yeyuchunlan.pixarkbackend.service.AiPictureInfoService;
 import com.yeyuchunlan.pixarkbackend.service.ImageSearchTaskService;
 import com.yeyuchunlan.pixarkbackend.service.PictureService;
 import com.yeyuchunlan.pixarkbackend.service.SpaceService;
@@ -28,7 +31,6 @@ import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 import javax.annotation.Resource;
 import javax.servlet.http.HttpServletRequest;
@@ -49,6 +51,8 @@ public class PictureController {
     private PictureCacheManager pictureCacheManager;
     @Resource
     private GuestPictureProperties guestPictureProperties;
+    @Resource
+    private AiPictureInfoService aiPictureInfoService;
 
 
 
@@ -273,16 +277,9 @@ public class PictureController {
     @GetMapping("/tag_category")
     public BaseResponse<PictureTagCategory> listPictureTagCategory() {
         PictureTagCategory pictureTagCategory = new PictureTagCategory();
-        // 静态字典：分类是表单里的闭选、也用于图墙筛选；标签是表单建议（允许自由输入）
-        List<String> tagList = Arrays.asList(
-                "壁纸", "头像", "海报", "高清",
-                "可爱", "清新", "极简", "复古", "胶片", "黑白",
-                "夜景", "城市", "海边", "氛围感", "治愈");
-        List<String> categoryList = Arrays.asList(
-                "风景", "人像", "动物", "建筑", "美食", "插画",
-                "动漫", "游戏", "表情包", "科技", "运动", "其他");
-        pictureTagCategory.setTagList(tagList);
-        pictureTagCategory.setCategoryList(categoryList);
+        // 静态字典统一放常量类：表单选项、图墙筛选、AI 生成约束共用一份
+        pictureTagCategory.setTagList(PictureCategoryConstant.TAG_LIST);
+        pictureTagCategory.setCategoryList(PictureCategoryConstant.CATEGORY_LIST);
         return ResultUtils.success(pictureTagCategory);
     }
 
@@ -322,6 +319,35 @@ public class PictureController {
         // 清除公共图库缓存
         pictureCacheManager.clearPublicGalleryCache();
         return ResultUtils.success(uploadCount);
+    }
+
+    /**
+     * 创建 AI 生成图片信息任务（异步入队，前端轮询下面的 GET 接口取结果）
+     *
+     * @param pictureAiInfoRequest 请求参数
+     * @return 任务信息
+     */
+    @PostMapping("/ai/info")
+    public BaseResponse<AiPictureInfoTaskVO> createAiPictureInfo(
+            @RequestBody PictureAiInfoRequest pictureAiInfoRequest,
+            HttpServletRequest request) {
+        ThrowUtils.throwIf(pictureAiInfoRequest == null, ErrorCode.PARAMS_ERROR);
+        User loginUser = userService.getLoginUser(request);
+        return ResultUtils.success(aiPictureInfoService.createTask(pictureAiInfoRequest, loginUser));
+    }
+
+    /**
+     * 查询 AI 生成图片信息任务结果（仅任务发起人可查）
+     *
+     * @param taskId 任务 id
+     * @return 任务信息
+     */
+    @GetMapping("/ai/info")
+    public BaseResponse<AiPictureInfoTaskVO> getAiPictureInfo(
+            @RequestParam("taskId") String taskId,
+            HttpServletRequest request) {
+        User loginUser = userService.getLoginUser(request);
+        return ResultUtils.success(aiPictureInfoService.getTask(taskId, loginUser));
     }
 
     /**

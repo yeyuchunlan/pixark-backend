@@ -90,6 +90,21 @@ ai-image-edit:
   task-max-running-minutes: 30  # 一个任务最长占用并发槽位多久，超时强制回收
   task-ttl-hours: 23            # 任务记录在 Redis 里存多久
 
+# AI 生成图片信息（阿里云百炼 通义千问 VL）
+ai-picture-info:
+  enabled: true                                                    # 功能总开关，关闭后相关接口直接拒绝
+  api-key: ${DASHSCOPE_API_KEY:}                                   # 百炼 API Key，生产环境由 .env 注入
+  workspace-id: ${DASHSCOPE_WORKSPACE_ID:}                         # 业务空间 id，用于拼接专属域名
+  base-url: https://{workspaceId}.cn-beijing.maas.aliyuncs.com/compatible-mode/v1  # OpenAI 兼容接口地址
+  model: qwen3-vl-plus                                            # 视觉理解模型（qwen-vl-plus 已下线；省钱可换 qwen3-vl-flash）
+  concurrency: 4                                                   # 后台同时调用百炼的任务数，也是消费并发上限
+  queue-capacity: 2000                                             # 等待队列上限，满了直接拒绝
+  timeout-millis: 30000                                            # 单次调用超时（毫秒）
+  max-tokens: 400                                                  # 输出 token 上限
+  submit-rate-per-minute: 10                                       # 单用户每分钟提交上限，0 或负数为不限
+  daily-limit: 30                                                  # 单用户每日提交上限，0 或负数为不限
+  task-ttl-minutes: 60                                             # 任务结果在 Redis 中保留的分钟数
+
 # 游客浏览限制
 guest-picture:
   view-limit: 30  # 未登录用户每次查询最多返回多少张图

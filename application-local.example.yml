@@ -42,3 +42,8 @@ ai-image-edit:
 
 knife4j:
   enable: true
+
+ai-picture-info:
+  # 与 AI 图片编辑共用同一个百炼 Key 和业务空间
+  api-key: your-dashscope-api-key
+  workspace-id: your-dashscope-workspace-id
