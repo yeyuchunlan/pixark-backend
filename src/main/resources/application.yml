@@ -105,6 +105,12 @@ ai-picture-info:
   daily-limit: 30                                                  # 单用户每日提交上限，0 或负数为不限
   task-ttl-minutes: 60                                             # 任务结果在 Redis 中保留的分钟数
 
+# 批量创建图片的图源（Pixabay / Pexels 需要各自的免费 API Key；Bing 为网页抓取兜底）
+picture-batch-source:
+  pixabay-api-key: ${PIXABAY_API_KEY:}   # Pixabay 免费 API Key，生产环境由 .env 注入
+  pexels-api-key: ${PEXELS_API_KEY:}     # Pexels 免费 API Key，生产环境由 .env 注入
+  timeout-millis: 10000                  # 调用图库接口的超时（毫秒）
+
 # 游客浏览限制
 guest-picture:
   view-limit: 30  # 未登录用户每次查询最多返回多少张图

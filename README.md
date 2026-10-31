@@ -1,6 +1,6 @@
 # PixArk Backend
 
-PixArk 云图库的后端服务，提供用户、图片、空间、审核、AI 图片编辑、以图搜图和图库分析等接口。
+PixArk 云图库的后端服务，提供用户、图片、空间、审核、AI 图片编辑、AI 生成图片信息、以图搜图和图库分析等接口。
 
 技术栈：Java 11 + Spring Boot 2.7.6 + MyBatis-Plus 3.5.9 + MySQL 8 + Redis 7 + RabbitMQ 3.11 + 腾讯云 COS + 阿里云百炼。
 
@@ -10,6 +10,8 @@ PixArk 云图库的后端服务，提供用户、图片、空间、审核、AI �
 - 图片上传（本地文件 / URL 抓取）、编辑、删除、审核
 - 公共图库与私有空间，支持空间配额和空间分析
 - AI 图片编辑：扩图、去水印、高清放大、上色、风格化、局部重绘等
+- AI 生成图片信息：基于百炼 `qwen3-vl-plus` 识别图片，自动生成名称、简介、分类和标签
+- 批量创建图片：支持 Pixabay、Pexels 免费图库 API，Bing 网页抓取作为兜底
 - 以图搜图：基于 RabbitMQ 的异步任务、结果缓存、失败重试与冷却
 - 图库分析：分类、标签、大小、用量等统计
 - 管理员：用户管理、图片审核、空间管理、AI 额度调整
@@ -24,7 +26,7 @@ PixArk 云图库的后端服务，提供用户、图片、空间、审核、AI �
 | 缓存 / 会话 | Redis 7、Spring Session、Caffeine |
 | 消息队列 | RabbitMQ 3.11 |
 | 对象存储 | 腾讯云 COS |
-| AI | 阿里云百炼 DashScope（万相 `wanx2.1-imageedit`） |
+| AI | 阿里云百炼 DashScope（万相 `wanx2.1-imageedit`、通义千问 `qwen3-vl-plus`） |
 | 接口文档 | Knife4j（本地默认开启，生产默认关闭） |
 | 部署 | Docker Compose、Nginx |
 
@@ -51,7 +53,7 @@ src/main/java/com/yeyuchunlan/pixarkbackend/
 
 1. 启动 MySQL、Redis、RabbitMQ
 2. 建库并执行 `sql/create_table.sql`
-3. 复制 `application-local.example.yml` 为 `application-local.yml`，填 MySQL、RabbitMQ、COS、百炼四组值
+3. 复制 `application-local.example.yml` 为 `application-local.yml`，填 MySQL、RabbitMQ、COS、百炼四组值（批量图源的 Key 可选）
 4. 执行 `mvn spring-boot:run -Dspring-boot.run.profiles=local`
 
 ### 1. 环境要求
@@ -63,6 +65,7 @@ src/main/java/com/yeyuchunlan/pixarkbackend/
 - RabbitMQ 3.11（以图搜图功能需要）
 - 腾讯云 COS 桶与密钥（当前代码启动时会初始化 COS 客户端，必须配置）
 - 阿里云百炼 API Key 与业务空间 ID（当前代码启动时会初始化百炼客户端，必须配置）
+- （可选）Pixabay / Pexels API Key：批量创建图片使用，免费注册；不填时管理页只能选 Bing
 
 ### 2. 初始化数据库
 
@@ -85,7 +88,7 @@ cp application-local.example.yml application-local.yml
 
 `application-local.yml` 已在 `.gitignore` 中，不会被提交；模板文件本身可以提交。
 
-必须填写的配置：
+需要填写的配置：
 
 | 配置 | 说明 |
 | --- | --- |
@@ -93,9 +96,11 @@ cp application-local.example.yml application-local.yml
 | `spring.rabbitmq.username/password` | 本机 RabbitMQ 账号；默认 `guest/guest`，用项目容器时改成 `.env` 里的账号 |
 | `cos.client.host/secretId/secretKey/region/bucket` | 腾讯云 COS 的域名、密钥、地域和桶名 |
 | `ai-image-edit.api-key/workspace-id` | 阿里云百炼 API Key 和业务空间 ID |
+| `picture-batch-source.pixabay-api-key/pexels-api-key` | 批量创建图片的图源 Key，免费注册；不填时管理页只能选 Bing |
 
 注意：
 
+- AI 生成图片信息复用同一个百炼 Key，模板里已通过 `${ai-image-edit.api-key}` 和 `${ai-image-edit.workspace-id}` 引用，不需要重复填。
 - `application-local.yml` 必须放在 `pixark-backend/` 目录下，且运行时的 working directory 也是这个目录，`spring.config.import: optional:file:./application-local.yml` 才能找到它。
 - 文件里的 `on-profile: local` 表示只有激活 `local` profile 时才生效。
 - **当前代码在启动时会构造 COS 和百炼客户端，所以这两组配置不能留空**；即使暂时不用图片上传或 AI 编辑，也要填真实值。若希望“没有云服务密钥也能启动”，需要改代码做条件装配，属于另一项改动。
@@ -135,6 +140,8 @@ SPRING_PROFILES_ACTIVE=local mvn spring-boot:run
 | `spring.rabbitmq.*` | RabbitMQ 连接与消费者参数 |
 | `cos.client.*` | COS 域名、地域、桶名和密钥 |
 | `ai-image-edit.*` | 百炼模型、功能白名单、频率/并发/额度 |
+| `ai-picture-info.*` | AI 生成图片信息的模型、线程池并发、队列容量和用户限频 |
+| `picture-batch-source.*` | 批量创建图片的 Pixabay / Pexels Key 与接口超时 |
 | `login-security.*` | 登录失败限流 |
 | `guest-picture.view-limit` | 游客每次查询返回的图片数量 |
 | `knife4j.enable` | 是否开放接口文档 |
@@ -149,9 +156,13 @@ SPRING_PROFILES_ACTIVE=local mvn spring-boot:run
 
 生产环境使用 `prod` profile，配置见 `src/main/resources/application-prod.yml`，密钥全部从环境变量读取。`.env` 和 `application-local.yml` 都不要提交到仓库。
 
+批量创建图片还需要在 `.env` 中配置 `PIXABAY_API_KEY`、`PEXELS_API_KEY`（不填则只能使用 Bing 兜底）。
+
 ## 已知限制
 
 - AI 图片编辑的百炼账号全局并发上限为 2，超限会直接拒绝，不会排队。
+- AI 生成图片信息使用后端线程池异步执行（默认 4 并发、队列 2000），后端重启会丢失排队中的任务，用户重新点击即可。
+- 批量创建图片的 Pixabay / Pexels 图源需要免费 API Key；Bing 为网页抓取兜底，结果可能带水印。
 - 以图搜图消费者当前为单线程，任务提交后需要前端轮询结果。
 - `sql/create_table.sql` 只适合空库首次初始化，不是通用迁移工具。
 - 项目目前没有自动化测试，`mvn test` 只能验证构建，不能替代接口回归。

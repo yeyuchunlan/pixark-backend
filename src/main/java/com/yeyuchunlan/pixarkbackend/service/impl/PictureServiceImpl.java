@@ -3,7 +3,6 @@ package com.yeyuchunlan.pixarkbackend.service.impl;
 import cn.hutool.core.collection.CollUtil;
 import cn.hutool.core.util.ObjUtil;
 import cn.hutool.core.util.StrUtil;
-import cn.hutool.json.JSONObject;
 import cn.hutool.json.JSONUtil;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
@@ -14,12 +13,14 @@ import com.yeyuchunlan.pixarkbackend.exception.ErrorCode;
 import com.yeyuchunlan.pixarkbackend.exception.ThrowUtils;
 import com.yeyuchunlan.pixarkbackend.manager.CosManager;
 import com.yeyuchunlan.pixarkbackend.manager.FileManager;
+import com.yeyuchunlan.pixarkbackend.manager.PictureBatchFetcher;
 import com.yeyuchunlan.pixarkbackend.manager.upload.PictureUploadTemplate;
 import com.yeyuchunlan.pixarkbackend.model.dto.file.UploadPictureResult;
 import com.yeyuchunlan.pixarkbackend.model.dto.picture.*;
 import com.yeyuchunlan.pixarkbackend.model.entity.Picture;
 import com.yeyuchunlan.pixarkbackend.model.entity.Space;
 import com.yeyuchunlan.pixarkbackend.model.entity.User;
+import com.yeyuchunlan.pixarkbackend.model.enums.PictureBatchSourceEnum;
 import com.yeyuchunlan.pixarkbackend.model.enums.PictureReviewStatusEnum;
 import com.yeyuchunlan.pixarkbackend.model.vo.picture.PictureVO;
 import com.yeyuchunlan.pixarkbackend.model.vo.user.UserVO;
@@ -29,10 +30,6 @@ import com.yeyuchunlan.pixarkbackend.service.SpaceService;
 import com.yeyuchunlan.pixarkbackend.service.UserService;
 import com.yeyuchunlan.pixarkbackend.utils.ColorSimilarUtils;
 import lombok.extern.slf4j.Slf4j;
-import org.jsoup.Jsoup;
-import org.jsoup.nodes.Document;
-import org.jsoup.nodes.Element;
-import org.jsoup.select.Elements;
 import org.springframework.beans.BeanUtils;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Lazy;
@@ -44,7 +41,6 @@ import org.springframework.transaction.support.TransactionTemplate;
 import javax.annotation.Resource;
 import javax.servlet.http.HttpServletRequest;
 import java.awt.*;
-import java.io.IOException;
 import java.util.*;
 import java.util.List;
 import java.util.stream.Collectors;
@@ -71,6 +67,8 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
     private CosManager cosManager;
     @Resource
     private CosClientConfig cosClientConfig;
+    @Resource
+    private PictureBatchFetcher pictureBatchFetcher;
     @Resource
     private SpaceService spaceService;
     @Resource
@@ -478,53 +476,23 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
         // 格式化数量（count 为 null 时默认 10，并校验取值范围，避免拆箱 NPE）
         Integer count = ObjUtil.defaultIfNull(pictureUploadByBatchRequest.getCount(), 10);
         ThrowUtils.throwIf(count < 1 || count > 30, ErrorCode.PARAMS_ERROR, "数量需在 1~30 之间");
-        // 要抓取的地址
-        String fetchUrl = String.format("https://cn.bing.com/images/async?q=%s&mmasync=1", searchText);
-        Document document;
-        try {
-            document = Jsoup.connect(fetchUrl).get();
-        } catch (IOException e) {
-            log.error("获取页面失败", e);
-            throw new BusinessException(ErrorCode.OPERATION_ERROR, "获取页面失败");
-        }
-        Element div = document.getElementsByClass("dgControl").first();
-        if (ObjUtil.isNull(div)) {
-            throw new BusinessException(ErrorCode.OPERATION_ERROR, "获取元素失败");
-        }
-        //Elements imgElementList = div.select("img.mimg");
-        Elements imgElementList = div.select(".iusc");  // 修改选择器，获取包含完整数据的元素
-        // 将 Elements 转为 List 并打乱顺序，避免每次抓取结果相同
-        List<Element> imgList = new java.util.ArrayList<>(imgElementList);
-        Collections.shuffle(imgList);
-        int uploadCount = 0;
-        for (Element imgElement : imgList) {
-            //String fileUrl = imgElement.attr("src");
-            // 获取data-m属性中的JSON字符串
-            String dataM = imgElement.attr("m");
-            String fileUrl;
-            try {
-                // 解析JSON字符串
-                JSONObject jsonObject = JSONUtil.parseObj(dataM);
-                // 获取murl字段（原始图片URL）
-                fileUrl = jsonObject.getStr("murl");
-            } catch (Exception e) {
-                log.error("解析图片数据失败", e);
-                continue;
-            }
+        // 图源留空默认 Pixabay，非法值直接拒绝
+        String sourceValue = StrUtil.blankToDefault(pictureUploadByBatchRequest.getSource(),
+                PictureBatchSourceEnum.PIXABAY.getValue());
+        PictureBatchSourceEnum sourceEnum = PictureBatchSourceEnum.getEnumByValue(sourceValue);
+        ThrowUtils.throwIf(sourceEnum == null, ErrorCode.PARAMS_ERROR, "不支持的图片来源");
 
-            if (StrUtil.isBlank(fileUrl)) {
-                log.info("当前链接为空，已跳过: {}", fileUrl);
-                continue;
-            }
-            // 处理图片上传地址，防止出现转义问题
-            int questionMarkIndex = fileUrl.indexOf("?");
-            if (questionMarkIndex > -1) {
-                fileUrl = fileUrl.substring(0, questionMarkIndex);
-            }
-            String namePrefix = pictureUploadByBatchRequest.getNamePrefix();
-            if (StrUtil.isBlank(namePrefix)) {
-                namePrefix = searchText;
-            }
+        // 多取一些候选地址，个别下载失败时仍有机会凑够数量
+        List<String> fileUrlList = pictureBatchFetcher.fetch(sourceEnum, searchText, count);
+        log.info("批量创建图片, source = {}, searchText = {}, candidates = {}",
+                sourceEnum.getValue(), searchText, fileUrlList.size());
+
+        String namePrefix = pictureUploadByBatchRequest.getNamePrefix();
+        if (StrUtil.isBlank(namePrefix)) {
+            namePrefix = searchText;
+        }
+        int uploadCount = 0;
+        for (String fileUrl : fileUrlList) {
             // 上传图片
             PictureUploadRequest pictureUploadRequest = new PictureUploadRequest();
             if (StrUtil.isNotBlank(namePrefix)) {

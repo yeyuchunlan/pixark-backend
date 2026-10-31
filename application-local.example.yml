@@ -47,3 +47,8 @@ ai-picture-info:
   # 与 AI 图片编辑共用同一个百炼 Key 和业务空间
   api-key: your-dashscope-api-key
   workspace-id: your-dashscope-workspace-id
+
+picture-batch-source:
+  # Pixabay / Pexels 免费 API Key；不填时管理页仍可选 Bing 兜底
+  pixabay-api-key: your-pixabay-api-key
+  pexels-api-key: your-pexels-api-key

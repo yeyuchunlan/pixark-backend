@@ -6,6 +6,11 @@ import lombok.Data;
 public class PictureUploadByBatchRequest {
 
     /**
+     * 图源：pixabay / pexels / bing，留空默认 pixabay
+     */
+    private String source;
+
+    /**
      * 搜索词
      */
     private String searchText;
