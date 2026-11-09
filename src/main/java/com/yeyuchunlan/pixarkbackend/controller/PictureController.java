@@ -7,6 +7,7 @@ import com.yeyuchunlan.pixarkbackend.common.BaseResponse;
 import com.yeyuchunlan.pixarkbackend.common.DeleteRequest;
 import com.yeyuchunlan.pixarkbackend.common.ResultUtils;
 import com.yeyuchunlan.pixarkbackend.config.GuestPictureProperties;
+import com.yeyuchunlan.pixarkbackend.config.PictureUploadProperties;
 import com.yeyuchunlan.pixarkbackend.constant.PictureCategoryConstant;
 import com.yeyuchunlan.pixarkbackend.constant.UserConstant;
 import com.yeyuchunlan.pixarkbackend.exception.BusinessException;
@@ -21,6 +22,7 @@ import com.yeyuchunlan.pixarkbackend.model.enums.PictureReviewStatusEnum;
 import com.yeyuchunlan.pixarkbackend.model.vo.picture.AiPictureInfoTaskVO;
 import com.yeyuchunlan.pixarkbackend.model.vo.picture.ImageSearchTaskVO;
 import com.yeyuchunlan.pixarkbackend.model.vo.picture.PictureTagCategory;
+import com.yeyuchunlan.pixarkbackend.model.vo.picture.PictureUploadConfigVO;
 import com.yeyuchunlan.pixarkbackend.model.vo.picture.PictureVO;
 import com.yeyuchunlan.pixarkbackend.service.AiPictureInfoService;
 import com.yeyuchunlan.pixarkbackend.service.ImageSearchTaskService;
@@ -53,6 +55,8 @@ public class PictureController {
     private GuestPictureProperties guestPictureProperties;
     @Resource
     private AiPictureInfoService aiPictureInfoService;
+    @Resource
+    private PictureUploadProperties pictureUploadProperties;
 
 
 
@@ -92,6 +96,17 @@ public class PictureController {
         return ResultUtils.success(pictureVO);
     }
 
+    /**
+     * 获取图片上传限制，供前端上传前校验
+     *
+     * @return 单文件上传上限（字节）
+     */
+    @GetMapping("/upload/config")
+    public BaseResponse<PictureUploadConfigVO> getUploadConfig() {
+        PictureUploadConfigVO uploadConfig = new PictureUploadConfigVO();
+        uploadConfig.setMaxFileSizeBytes(Math.toIntExact(pictureUploadProperties.getMaxFileSize().toBytes()));
+        return ResultUtils.success(uploadConfig);
+    }
 
     /**
      * 删除图片

@@ -10,6 +10,7 @@ import com.qcloud.cos.model.ciModel.persistence.CIObject;
 import com.qcloud.cos.model.ciModel.persistence.ImageInfo;
 import com.qcloud.cos.model.ciModel.persistence.ProcessResults;
 import com.yeyuchunlan.pixarkbackend.config.CosClientConfig;
+import com.yeyuchunlan.pixarkbackend.config.PictureUploadProperties;
 import com.yeyuchunlan.pixarkbackend.exception.BusinessException;
 import com.yeyuchunlan.pixarkbackend.exception.ErrorCode;
 import com.yeyuchunlan.pixarkbackend.manager.CosManager;
@@ -29,6 +30,16 @@ public abstract class PictureUploadTemplate {
 
     @Resource
     protected CosClientConfig cosClientConfig;
+
+    @Resource
+    protected PictureUploadProperties pictureUploadProperties;
+
+    /**
+     * 单文件上传上限（字节），由 picture-upload.max-file-size 配置
+     */
+    protected long maxUploadBytes() {
+        return pictureUploadProperties.getMaxFileSize().toBytes();
+    }
 
     /**
      * 模板方法，定义上传流程

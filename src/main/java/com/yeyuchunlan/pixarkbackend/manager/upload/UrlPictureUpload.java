@@ -28,7 +28,6 @@ import java.util.List;
 @Service
 public class UrlPictureUpload extends PictureUploadTemplate {
 
-    private static final long MAX_BYTES = 5 * 1024 * 1024L;
     private static final int MAX_REDIRECTS = 3;
     private static final int CONNECT_TIMEOUT_MS = 5000;
     private static final int READ_TIMEOUT_MS = 30000;
@@ -126,9 +125,11 @@ public class UrlPictureUpload extends PictureUploadTemplate {
                 }
                 ThrowUtils.throwIf(status != 200, ErrorCode.PARAMS_ERROR, "文件下载失败");
                 checkContentType(response, fileUrl);
+                long maxBytes = maxUploadBytes();
                 long contentLength = response.contentLength();
-                ThrowUtils.throwIf(contentLength > MAX_BYTES, ErrorCode.PARAMS_ERROR, "文件大小不能超过 5M");
-                copyWithLimit(response.bodyStream(), file);
+                ThrowUtils.throwIf(contentLength > maxBytes, ErrorCode.PARAMS_ERROR,
+                        "文件大小不能超过 " + (maxBytes / 1024 / 1024) + "MB");
+                copyWithLimit(response.bodyStream(), file, maxBytes);
                 return;
             }
         }
@@ -154,14 +155,15 @@ public class UrlPictureUpload extends PictureUploadTemplate {
     /**
      * 流式写盘并强制字节上限：Content-Length 可能缺失或造假，不能只信响应头。
      */
-    private void copyWithLimit(InputStream in, File dest) throws IOException {
+    private void copyWithLimit(InputStream in, File dest, long maxBytes) throws IOException {
         long total = 0;
         byte[] buffer = new byte[8192];
         try (OutputStream out = Files.newOutputStream(dest.toPath())) {
             int read;
             while ((read = in.read(buffer)) != -1) {
                 total += read;
-                ThrowUtils.throwIf(total > MAX_BYTES, ErrorCode.PARAMS_ERROR, "文件大小不能超过 5M");
+                ThrowUtils.throwIf(total > maxBytes, ErrorCode.PARAMS_ERROR,
+                        "文件大小不能超过 " + (maxBytes / 1024 / 1024) + "MB");
                 out.write(buffer, 0, read);
             }
         }

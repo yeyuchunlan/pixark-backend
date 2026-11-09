@@ -45,8 +45,8 @@ spring:
     timeout: 30d       # 会话在 Redis 里的存活时间
   servlet:
     multipart:
-      max-file-size: 5MB     # 单个上传文件的大小上限
-      max-request-size: 6MB  # 整个请求体的上限，要 ≥ max-file-size 且与 Nginx 的 6m 对齐
+      max-file-size: ${picture-upload.max-file-size}  # 与 picture-upload.max-file-size 共用，避免两处不一致
+      max-request-size: 16MB                          # 整个请求体的上限，要 ≥ max-file-size 且与 Nginx 的 16m 对齐
 
 mybatis-plus:
   configuration:
@@ -104,6 +104,10 @@ ai-picture-info:
   submit-rate-per-minute: 10                                       # 单用户每分钟提交上限，0 或负数为不限
   daily-limit: 30                                                  # 单用户每日提交上限，0 或负数为不限
   task-ttl-minutes: 60                                             # 任务结果在 Redis 中保留的分钟数
+
+# 图片上传限制（Java 校验与 multipart 共用）
+picture-upload:
+  max-file-size: 15MB  # 单文件上限；改这里同时生效 Java 校验与 multipart
 
 # 批量创建图片的图源（Pixabay / Pexels 需要各自的免费 API Key；Bing 为网页抓取兜底）
 picture-batch-source:
