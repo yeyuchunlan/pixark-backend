@@ -69,26 +69,18 @@ image-search:
   failure-threshold: 3     # 连续失败几次后进入冷却
   cooldown-seconds: 60     # 冷却持续多久，期间新任务被拒、队列任务暂停爬取
 
-# AI 图片编辑（阿里云百炼 万相）
+# AI 图片编辑（阿里云百炼 千问）
 ai-image-edit:
   enabled: true                                         # 功能总开关，关闭后相关接口直接拒绝
   base-url: https://{workspaceId}.cn-beijing.maas.aliyuncs.com  # 百炼接入地址模板
-  model: wanx2.1-imageedit                              # 使用的模型名
-  allowed-functions:                                    # 允许前端调用的编辑功能白名单，取值见 AiImageEditFunctionEnum
-    - expand
-    - remove_watermark
-    - super_resolution
-    - colorization
-    - doodle
-    - stylization_all
-    - stylization_local
-    - description_edit
-    - description_edit_with_mask
-    - control_cartoon_feature
-  submit-rate-per-minute: 3     # 单用户每分钟最多提交几次，0 或负数为不限
-  max-concurrent-tasks: 2       # 全局同时处于"处理中"的任务数上限
-  task-max-running-minutes: 30  # 一个任务最长占用并发槽位多久，超时强制回收
-  task-ttl-hours: 23            # 任务记录在 Redis 里存多久
+  model: qwen-image-3.0                                 # 使用的模型名
+  prompt-max-length: 800                                # 提示词最大长度
+  negative-prompt-max-length: 500                       # 排除内容最大长度（模型限制）
+  default-negative-prompt: 低画质, 模糊, 变形, 多余手指, 噪点  # 用户未填排除内容时的默认词
+  submit-rate-per-minute: 3                             # 单用户每分钟最多提交几次，0 或负数为不限
+  global-rate-per-minute: 18                            # 全局每分钟最多提交几次（模型 RPM 20 留余量）
+  task-ttl-hours: 23                                    # 任务记录在 Redis 里存多久
+  output-max-side: 2048                                 # 输出长边上限（像素）
 
 # AI 生成图片信息（阿里云百炼 通义千问 VL）
 ai-picture-info:

@@ -9,9 +9,7 @@ import com.yeyuchunlan.pixarkbackend.manager.PictureCacheManager;
 import com.yeyuchunlan.pixarkbackend.model.dto.aiimageedit.AiImageEditCreateRequest;
 import com.yeyuchunlan.pixarkbackend.model.dto.aiimageedit.AiImageEditSaveRequest;
 import com.yeyuchunlan.pixarkbackend.model.entity.User;
-import com.yeyuchunlan.pixarkbackend.model.vo.picture.AiImageEditBaseImageVO;
 import com.yeyuchunlan.pixarkbackend.model.vo.picture.AiImageEditQuotaVO;
-import com.yeyuchunlan.pixarkbackend.model.vo.picture.AiImageEditStyleVO;
 import com.yeyuchunlan.pixarkbackend.model.vo.picture.AiImageEditTaskVO;
 import com.yeyuchunlan.pixarkbackend.model.vo.picture.PictureVO;
 import com.yeyuchunlan.pixarkbackend.service.AiImageEditService;
@@ -24,7 +22,6 @@ import org.springframework.web.bind.annotation.RestController;
 
 import javax.annotation.Resource;
 import javax.servlet.http.HttpServletRequest;
-import java.util.List;
 
 /**
  * AI 图片编辑接口
@@ -45,9 +42,8 @@ public class AiImageEditController {
     private PictureCacheManager pictureCacheManager;
 
     /**
-     * 创建 AI 图片编辑任务（接口只支持异步，需轮询查询接口获取结果）。
-     * 受两道闸限制：每分钟提交次数（ai-image-edit.submit-rate-per-minute）与 user.aiQuota 余额，
-     * 任务下发失败或执行失败都会把余额退回去
+     * 创建 AI 图片编辑任务（异步下发，需轮询查询接口获取结果）。
+     * 受单用户频率、全局频率与 user.aiQuota 余额限制，任务下发失败或执行失败都会把余额退回去
      */
     @PostMapping("/create_task")
     public BaseResponse<AiImageEditTaskVO> createAiImageEditTask(@RequestBody AiImageEditCreateRequest aiImageEditCreateRequest,
@@ -86,16 +82,6 @@ public class AiImageEditController {
     }
 
     /**
-     * 查询风格化功能的预设风格清单（仅返回已开放的功能）
-     */
-    @GetMapping("/styles")
-    public BaseResponse<List<AiImageEditStyleVO>> listAiImageEditStyles(String function, HttpServletRequest request) {
-        userService.getLoginUser(request);
-        List<AiImageEditStyleVO> styleList = aiImageEditService.listStyles(function);
-        return ResultUtils.success(styleList);
-    }
-
-    /**
      * 查询当前用户的 AI 编辑额度余量（打开 AI 编辑弹窗时调用）
      */
     @GetMapping("/quota")
@@ -105,14 +91,4 @@ public class AiImageEditController {
         return ResultUtils.success(quotaVO);
     }
 
-    /**
-     * 取原图的 base64 底图，供前端本地画布绘制涂抹蒙版（只读，不消耗额度）
-     */
-    @GetMapping("/base_image")
-    public BaseResponse<AiImageEditBaseImageVO> getAiImageEditBaseImage(Long pictureId, HttpServletRequest request) {
-        ThrowUtils.throwIf(pictureId == null || pictureId <= 0, ErrorCode.PARAMS_ERROR, "图片 id 不合法");
-        User loginUser = userService.getLoginUser(request);
-        AiImageEditBaseImageVO baseImageVO = aiImageEditService.getBaseImage(pictureId, loginUser);
-        return ResultUtils.success(baseImageVO);
     }
-}

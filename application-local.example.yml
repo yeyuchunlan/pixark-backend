@@ -35,10 +35,9 @@ cos:
     bucket: your-bucket
 
 ai-image-edit:
-  # 百炼密钥和业务空间 ID，必须填写；当前代码启动时会初始化客户端
+  # 百炼密钥和业务空间 ID，必须填写；首次调用 AI 编辑时使用
   api-key: your-dashscope-api-key
   workspace-id: your-dashscope-workspace-id
-  watermark: true
 
 knife4j:
   enable: true

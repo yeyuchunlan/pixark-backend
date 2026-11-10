@@ -9,13 +9,13 @@ PixArk 云图库的后端服务，提供用户、图片、空间、审核、AI �
 - 用户注册、登录、退出、头像上传、个人中心
 - 图片上传（本地文件 / URL 抓取）、编辑、删除、审核
 - 公共图库与私有空间，支持空间配额和空间分析
-- AI 图片编辑：扩图、去水印、高清放大、上色、风格化、局部重绘等
+- AI 图片编辑：单提示框改图（千问 qwen-image-3.0），支持提示词增强与排除内容
 - AI 生成图片信息：基于百炼 `qwen3-vl-plus` 识别图片，自动生成名称、简介、分类和标签
 - 批量创建图片：支持 Pixabay、Pexels 免费图库 API，Bing 网页抓取作为兜底
 - 以图搜图：基于 RabbitMQ 的异步任务、结果缓存、失败重试与冷却
 - 图库分析：分类、标签、大小、用量等统计
 - 管理员：用户管理、图片审核、空间管理、AI 额度调整
-- 登录失败限流、AI 编辑频率/额度/并发控制、游客浏览限制
+- 登录失败限流、AI 编辑频率/额度/全局 RPM 控制、游客浏览限制
 
 ## 技术栈
 
@@ -26,7 +26,7 @@ PixArk 云图库的后端服务，提供用户、图片、空间、审核、AI �
 | 缓存 / 会话 | Redis 7、Spring Session、Caffeine |
 | 消息队列 | RabbitMQ 3.11 |
 | 对象存储 | 腾讯云 COS |
-| AI | 阿里云百炼 DashScope（万相 `wanx2.1-imageedit`、通义千问 `qwen3-vl-plus`） |
+| AI | 阿里云百炼（千问 `qwen-image-3.0` 图像编辑、通义千问 `qwen3-vl-plus` 图片信息） |
 | 接口文档 | Knife4j（本地默认开启，生产默认关闭） |
 | 部署 | Docker Compose、Nginx |
 
@@ -103,7 +103,7 @@ cp application-local.example.yml application-local.yml
 - AI 生成图片信息复用同一个百炼 Key，模板里已通过 `${ai-image-edit.api-key}` 和 `${ai-image-edit.workspace-id}` 引用，不需要重复填。
 - `application-local.yml` 必须放在 `pixark-backend/` 目录下，且运行时的 working directory 也是这个目录，`spring.config.import: optional:file:./application-local.yml` 才能找到它。
 - 文件里的 `on-profile: local` 表示只有激活 `local` profile 时才生效。
-- **当前代码在启动时会构造 COS 和百炼客户端，所以这两组配置不能留空**；即使暂时不用图片上传或 AI 编辑，也要填真实值。若希望“没有云服务密钥也能启动”，需要改代码做条件装配，属于另一项改动。
+- **COS 配置不能留空**（启动时构造客户端）；百炼密钥在首次调用 AI 功能时使用，未配置时相关接口会报错。若希望”没有云服务密钥也能启动”，需要改代码做条件装配，属于另一项改动。
 - 不要把真实密钥写进 `application.yml`、`application-local.example.yml` 或任何会被提交的文件；生产环境使用环境变量，见 `deploy/.env.example`。
 
 ### 4. 启动
@@ -139,7 +139,7 @@ SPRING_PROFILES_ACTIVE=local mvn spring-boot:run
 | `spring.redis.*` | Redis 连接与会话存储 |
 | `spring.rabbitmq.*` | RabbitMQ 连接与消费者参数 |
 | `cos.client.*` | COS 域名、地域、桶名和密钥 |
-| `ai-image-edit.*` | 百炼模型、功能白名单、频率/并发/额度 |
+| `ai-image-edit.*` | 千问模型、提示词/排除内容、单用户与全局频率、额度 |
 | `ai-picture-info.*` | AI 生成图片信息的模型、线程池并发、队列容量和用户限频 |
 | `picture-batch-source.*` | 批量创建图片的 Pixabay / Pexels Key 与接口超时 |
 | `login-security.*` | 登录失败限流 |
@@ -160,7 +160,7 @@ SPRING_PROFILES_ACTIVE=local mvn spring-boot:run
 
 ## 已知限制
 
-- AI 图片编辑的百炼账号全局并发上限为 2，超限会直接拒绝，不会排队。
+- AI 图片编辑使用 qwen-image-3.0，账号 RPM 上限 20，本站全局限 18 次/分钟，超限直接拒绝，不排队。
 - AI 生成图片信息使用后端线程池异步执行（默认 4 并发、队列 2000），后端重启会丢失排队中的任务，用户重新点击即可。
 - 批量创建图片的 Pixabay / Pexels 图源需要免费 API Key；Bing 为网页抓取兜底，结果可能带水印。
 - 以图搜图消费者当前为单线程，任务提交后需要前端轮询结果。

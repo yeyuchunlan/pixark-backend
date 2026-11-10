@@ -1,16 +1,13 @@
 package com.yeyuchunlan.pixarkbackend.service.impl;
 
-import cn.hutool.core.util.IdUtil;
 import cn.hutool.core.util.StrUtil;
-import cn.hutool.http.HttpRequest;
-import cn.hutool.http.HttpResponse;
 import cn.hutool.json.JSONObject;
 import cn.hutool.json.JSONUtil;
 import com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper;
-import com.yeyuchunlan.pixarkbackend.api.aiimageedit.AliyunImageEditApi;
+import com.yeyuchunlan.pixarkbackend.api.aiimageedit.QwenImageEditApi;
 import com.yeyuchunlan.pixarkbackend.api.aiimageedit.model.AiEditCreateTaskResult;
 import com.yeyuchunlan.pixarkbackend.api.aiimageedit.model.AiEditQueryTaskResult;
-import com.yeyuchunlan.pixarkbackend.api.aiimageedit.model.AliyunImageEditRequest;
+import com.yeyuchunlan.pixarkbackend.api.aiimageedit.model.QwenImageEditRequest;
 import com.yeyuchunlan.pixarkbackend.config.AiImageEditProperties;
 import com.yeyuchunlan.pixarkbackend.exception.BusinessException;
 import com.yeyuchunlan.pixarkbackend.exception.ErrorCode;
@@ -20,12 +17,8 @@ import com.yeyuchunlan.pixarkbackend.model.dto.aiimageedit.AiImageEditSaveReques
 import com.yeyuchunlan.pixarkbackend.model.dto.picture.PictureUploadRequest;
 import com.yeyuchunlan.pixarkbackend.model.entity.Picture;
 import com.yeyuchunlan.pixarkbackend.model.entity.User;
-import com.yeyuchunlan.pixarkbackend.model.enums.AiImageEditFunctionEnum;
-import com.yeyuchunlan.pixarkbackend.model.enums.AiImageEditStyleEnum;
 import com.yeyuchunlan.pixarkbackend.model.enums.AiImageEditTaskStatusEnum;
-import com.yeyuchunlan.pixarkbackend.model.vo.picture.AiImageEditBaseImageVO;
 import com.yeyuchunlan.pixarkbackend.model.vo.picture.AiImageEditQuotaVO;
-import com.yeyuchunlan.pixarkbackend.model.vo.picture.AiImageEditStyleVO;
 import com.yeyuchunlan.pixarkbackend.model.vo.picture.AiImageEditTaskVO;
 import com.yeyuchunlan.pixarkbackend.model.vo.picture.PictureVO;
 import com.yeyuchunlan.pixarkbackend.service.AiImageEditService;
@@ -37,16 +30,12 @@ import org.springframework.stereotype.Service;
 
 import javax.annotation.Resource;
 import java.time.Duration;
-import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Base64;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
 /**
- * AI 图片编辑服务实现。
+ * AI 图片编辑服务实现（千问单提示框）。
  * 链路：校验图片与权限 -> 频率与额度校验 -> 下发百炼异步任务 -> 记录任务归属 -> 前端轮询 -> 服务端取回结果并复用上传链路入库。
  * 额度是持久权益，存 user.aiQuota（管理员发放，用完找管理员加）；任务归属是 24 小时就作废的临时数据，存 Redis。
  */
@@ -55,19 +44,19 @@ import java.util.concurrent.TimeUnit;
 public class AiImageEditServiceImpl implements AiImageEditService {
 
     /**
-     * 任务归属记录：{userId, pictureId, function, resultUrl}
+     * 任务归属记录：{userId, pictureId, prompt, resultUrl}
      */
     private static final String TASK_KEY_PREFIX = "pixark:aiEdit:task:";
 
     /**
-     * 提交频率计数，按分钟分桶：{userId}:{分钟序号}
+     * 单用户提交频率计数，按分钟分桶：{userId}:{分钟序号}
      */
     private static final String RATE_KEY_PREFIX = "pixark:aiEdit:rate:";
 
     /**
-     * 全局并发槽位（ZSet）：member 是槽位 id，score 是占位时间戳
+     * 全局提交频率计数，按分钟分桶。模型限的是 RPM 而非并发数，所以不再跟踪在途任务
      */
-    private static final String INFLIGHT_KEY = "pixark:aiEdit:inflight";
+    private static final String GLOBAL_RATE_KEY_PREFIX = "pixark:aiEdit:globalRate:";
 
     /**
      * 任务失败已退还额度的标记位后缀，保证反复轮询同一个失败任务只退一次
@@ -79,42 +68,14 @@ public class AiImageEditServiceImpl implements AiImageEditService {
      */
     private static final int ALIYUN_RESULT_KEEP_HOURS = 24;
 
-    private static final int MAX_PROMPT_LENGTH = 800;
-
-    /**
-     * 风格预设模板里的占位符（如「把%s变成冰雕风格」），前端必须替换成作用对象
-     */
-    private static final String PROMPT_PLACEHOLDER = "%s";
-
     private static final int MIN_SIDE_PIXEL = 512;
 
     private static final int MAX_SIDE_PIXEL = 4096;
 
+    /**
+     * 百炼模型单图输入硬限制，不随上传上限（15MB）放宽
+     */
     private static final long MAX_PIC_SIZE = 10 * 1024 * 1024L;
-
-    private static final float MIN_EXPAND_SCALE = 1.0f;
-
-    private static final float MAX_EXPAND_SCALE = 2.0f;
-
-    private static final float MIN_STRENGTH = 0.0f;
-
-    private static final float MAX_STRENGTH = 1.0f;
-
-    private static final float DEFAULT_STRENGTH = 0.5f;
-
-    private static final int MIN_UPSCALE_FACTOR = 1;
-
-    private static final int MAX_UPSCALE_FACTOR = 4;
-
-    /**
-     * 蒙版图像 base64 长度上限，约等于解码后 10MB（接口限制图像不超过 10MB）
-     */
-    private static final int MAX_MASK_BASE64_LENGTH = 14_000_000;
-
-    /**
-     * 后端代取原图字节的超时（毫秒），只读底图用
-     */
-    private static final int BASE_IMAGE_TIMEOUT_MILLIS = 15_000;
 
     /**
      * 接口支持的输入图格式（gif 不在其中）
@@ -126,7 +87,7 @@ public class AiImageEditServiceImpl implements AiImageEditService {
     private AiImageEditProperties aiImageEditProperties;
 
     @Resource
-    private AliyunImageEditApi aliyunImageEditApi;
+    private QwenImageEditApi qwenImageEditApi;
 
     @Resource
     private PictureService pictureService;
@@ -150,64 +111,52 @@ public class AiImageEditServiceImpl implements AiImageEditService {
         ThrowUtils.throwIf(picture == null, ErrorCode.NOT_FOUND_ERROR, "图片不存在");
         pictureService.checkPictureAuth(loginUser, picture);
 
-        // 2. 功能必须在枚举内且在配置白名单内，避免前端直接驱动未核算的付费功能
-        AiImageEditFunctionEnum functionEnum = AiImageEditFunctionEnum.getEnumByValue(aiImageEditCreateRequest.getFunction());
-        ThrowUtils.throwIf(functionEnum == null
-                        || !AiImageEditFunctionEnum.isAllowed(functionEnum.getValue(), aiImageEditProperties.getAllowedFunctions()),
-                ErrorCode.PARAMS_ERROR, "不支持该编辑功能");
-
-        // 3. 提示词：留空则补该功能的通用指令，补完仍为空就不下发
+        // 2. 提示词必填：空字符串会让百炼服务端抛异常，绝不能发出去
         String prompt = StrUtil.trimToEmpty(aiImageEditCreateRequest.getPrompt());
-        if (StrUtil.isBlank(prompt)) {
-            prompt = StrUtil.nullToEmpty(functionEnum.getDefaultPrompt());
-        }
-        // 实测：空字符串提示词会让百炼服务端抛 StringIndexOutOfBoundsException，绝不能发出去
-        ThrowUtils.throwIf(StrUtil.isBlank(prompt), ErrorCode.PARAMS_ERROR,
-                functionEnum.getText() + "需要填写提示词");
-        ThrowUtils.throwIf(prompt.length() > MAX_PROMPT_LENGTH, ErrorCode.PARAMS_ERROR,
-                "提示词不能超过 " + MAX_PROMPT_LENGTH + " 个字符");
-        // 局部风格化的模板是「把%s变成xx风格」，漏替换会把字面量原样发给模型
-        ThrowUtils.throwIf(prompt.contains(PROMPT_PLACEHOLDER), ErrorCode.PARAMS_ERROR,
-                "提示词还有未替换的占位符，请指明要编辑的作用对象");
+        int promptMaxLength = aiImageEditProperties.getPromptMaxLength();
+        ThrowUtils.throwIf(StrUtil.isBlank(prompt), ErrorCode.PARAMS_ERROR, "请先描述你想要的修改");
+        ThrowUtils.throwIf(prompt.length() > promptMaxLength, ErrorCode.PARAMS_ERROR,
+                "提示词不能超过 " + promptMaxLength + " 个字符");
 
-        // 4. 涂抹蒙版：只有局部重绘需要，其余功能传了直接拒绝，避免参数被静默忽略
-        String maskImage = resolveMaskImage(aiImageEditCreateRequest.getMaskImage(), functionEnum);
+        // 3. 排除内容：用户输入优先，默认词只补剩余空间
+        String negativePrompt = buildNegativePrompt(aiImageEditCreateRequest.getNegativePrompt());
 
-        // 5. 输入图体检：不合规的图在本地就拦下，不消耗额度也不产生费用
+        // 4. 输入图体检：不合规的图在本地就拦下，不消耗额度也不产生费用
         validPictureForAi(picture);
 
-        // 6. 组装功能参数
-        Map<String, Object> parameters = buildParameters(functionEnum, aiImageEditCreateRequest);
+        // 5. 增强关闭时思考模式不生效，强制关掉避免白花耗时
+        boolean promptExtend = aiImageEditCreateRequest.getPromptExtend() == null
+                || aiImageEditCreateRequest.getPromptExtend();
+        boolean enableThinking = promptExtend
+                && (aiImageEditCreateRequest.getEnableThinking() == null || aiImageEditCreateRequest.getEnableThinking());
 
-        // 7. 先拦频率（不消耗额度），再原子扣减余额；占并发槽位与下发失败都退还
+        // 6. 先拦频率（不消耗额度），再原子扣减余额；下发失败退还
         Long userId = loginUser.getId();
         checkSubmitRate(userId);
+        checkGlobalRate();
         deductQuota(userId);
-        String slotId = null;
         try {
-            slotId = acquireSlot();
-            AliyunImageEditRequest apiRequest = new AliyunImageEditRequest();
-            apiRequest.setFunction(functionEnum.getValue());
+            QwenImageEditRequest apiRequest = new QwenImageEditRequest();
             apiRequest.setPrompt(prompt);
+            apiRequest.setNegativePrompt(negativePrompt);
+            apiRequest.setPromptExtend(promptExtend);
+            apiRequest.setEnableThinking(enableThinking);
             apiRequest.setBaseImageUrl(resolveBaseImage(picture));
-            apiRequest.setMaskImageUrl(maskImage);
-            apiRequest.setParameters(parameters);
-            AiEditCreateTaskResult createResult = aliyunImageEditApi.createTask(apiRequest);
-            String errorCode = createResult.getCode();
-            if (StrUtil.isNotBlank(errorCode)) {
-                throw new BusinessException(ErrorCode.OPERATION_ERROR, toUserMessage(errorCode, createResult.getMessage()));
+            apiRequest.setSize(buildOutputSize(picture));
+            AiEditCreateTaskResult createResult = qwenImageEditApi.createTask(apiRequest);
+            if (StrUtil.isNotBlank(createResult.getCode())) {
+                throw new BusinessException(ErrorCode.OPERATION_ERROR,
+                        toUserMessage(createResult.getCode(), createResult.getMessage()));
             }
-            // 8. 记录任务归属，后续轮询与保存都以它为准；slotId 用于任务到终态时释放并发槽
+            // 7. 记录任务归属，后续轮询与保存都以它为准
             JSONObject record = new JSONObject();
-            record.set("userId", loginUser.getId());
+            record.set("userId", userId);
             record.set("pictureId", picture.getId());
-            record.set("function", functionEnum.getValue());
-            record.set("slotId", slotId);
+            record.set("prompt", prompt);
             stringRedisTemplate.opsForValue().set(TASK_KEY_PREFIX + createResult.getTaskId(), record.toString(),
                     Duration.ofHours(Math.min(aiImageEditProperties.getTaskTtlHours(), ALIYUN_RESULT_KEEP_HOURS)));
             return toTaskVO(createResult.getTaskId(), createResult.getTaskStatus(), null, null);
         } catch (RuntimeException e) {
-            releaseSlot(slotId);
             refundQuota(userId);
             throw e;
         }
@@ -219,7 +168,7 @@ public class AiImageEditServiceImpl implements AiImageEditService {
         ThrowUtils.throwIf(loginUser == null, ErrorCode.NO_AUTH_ERROR);
         JSONObject record = getTaskRecord(taskId, loginUser);
 
-        AiEditQueryTaskResult queryResult = aliyunImageEditApi.queryTask(taskId);
+        AiEditQueryTaskResult queryResult = qwenImageEditApi.queryTask(taskId);
         AiImageEditTaskStatusEnum statusEnum = AiImageEditTaskStatusEnum.getEnumByValue(queryResult.getTaskStatus());
         // 任务本身失败/取消时，错误码属于任务结果而非接口调用失败，要作为失败原因返回给前端
         boolean taskLevelFailure = statusEnum == AiImageEditTaskStatusEnum.FAILED
@@ -235,13 +184,10 @@ public class AiImageEditServiceImpl implements AiImageEditService {
             // 回写结果地址：保存时由服务端自己取，不接受前端传入
             record.set("resultUrl", imageUrl);
             rewriteTaskRecord(taskId, record);
-            // 出结果了，让出并发槽
-            releaseSlotOf(record);
         } else if (taskLevelFailure) {
             failReason = toUserMessage(queryResult.getCode(), queryResult.getMessage());
             // 任务级失败不产生费用，把占用的额度退回去；标记位保证反复轮询同一个失败任务只退一次
             refundQuotaOnce(taskId, loginUser.getId());
-            releaseSlotOf(record);
         } else if (StrUtil.isNotBlank(queryResult.getFailReason())) {
             // 任务成功但个别图片失败
             failReason = queryResult.getFailReason();
@@ -260,14 +206,13 @@ public class AiImageEditServiceImpl implements AiImageEditService {
         String resultUrl = record.getStr("resultUrl");
         // 前端还没轮询到成功就点保存时，服务端再查一次，不依赖前端回传地址
         if (StrUtil.isBlank(resultUrl)) {
-            AiEditQueryTaskResult queryResult = aliyunImageEditApi.queryTask(taskId);
+            AiEditQueryTaskResult queryResult = qwenImageEditApi.queryTask(taskId);
             AiImageEditTaskStatusEnum statusEnum = AiImageEditTaskStatusEnum.getEnumByValue(queryResult.getTaskStatus());
             boolean taskLevelFailure = statusEnum == AiImageEditTaskStatusEnum.FAILED
                     || statusEnum == AiImageEditTaskStatusEnum.CANCELED;
             if (taskLevelFailure) {
                 // 用户不轮询直接点保存时，这是退还额度的唯一机会
                 refundQuotaOnce(taskId, loginUser.getId());
-                releaseSlotOf(record);
             }
             if (taskLevelFailure || StrUtil.isNotBlank(queryResult.getCode())) {
                 throw new BusinessException(ErrorCode.OPERATION_ERROR,
@@ -295,33 +240,9 @@ public class AiImageEditServiceImpl implements AiImageEditService {
         PictureVO pictureVO = pictureService.uploadPicture(resultUrl, uploadRequest, loginUser);
         // 结果已入库，百炼临时地址不再需要，删除记录防止重复保存重复扣额度
         stringRedisTemplate.delete(TASK_KEY_PREFIX + taskId);
-        // 槽位可能早在轮询到成功时就放掉了，ZREM 幂等，这里再放一次只是兜底
-        releaseSlotOf(record);
         log.info("AI 图片编辑结果保存成功, taskId = {}, pictureId = {}, replace = {}, userId = {}",
                 taskId, pictureVO.getId(), replace, loginUser.getId());
         return pictureVO;
-    }
-
-    @Override
-    public List<AiImageEditStyleVO> listStyles(String function) {
-        String target = StrUtil.trim(function);
-        if (StrUtil.isNotBlank(target)) {
-            ThrowUtils.throwIf(AiImageEditFunctionEnum.getEnumByValue(target) == null,
-                    ErrorCode.PARAMS_ERROR, "不支持该编辑功能");
-        }
-        List<AiImageEditStyleVO> voList = new ArrayList<>();
-        for (AiImageEditStyleEnum styleEnum : AiImageEditStyleEnum.listByFunction(target)) {
-            // 未开放的功能不返回其风格清单，避免前端拿到调不通的选项
-            if (!AiImageEditFunctionEnum.isAllowed(styleEnum.getFunction(), aiImageEditProperties.getAllowedFunctions())) {
-                continue;
-            }
-            AiImageEditStyleVO vo = new AiImageEditStyleVO();
-            vo.setFunction(styleEnum.getFunction());
-            vo.setStyleName(styleEnum.getText());
-            vo.setPromptTemplate(styleEnum.getPromptTemplate());
-            voList.add(vo);
-        }
-        return voList;
     }
 
     @Override
@@ -333,66 +254,6 @@ public class AiImageEditServiceImpl implements AiImageEditService {
         AiImageEditQuotaVO vo = new AiImageEditQuotaVO();
         vo.setRemaining(current.getAiQuota() == null ? 0 : current.getAiQuota());
         return vo;
-    }
-
-    @Override
-    public AiImageEditBaseImageVO getBaseImage(Long pictureId, User loginUser) {
-        ThrowUtils.throwIf(pictureId == null || pictureId <= 0, ErrorCode.PARAMS_ERROR, "图片 id 不合法");
-        ThrowUtils.throwIf(loginUser == null, ErrorCode.NO_AUTH_ERROR);
-        Picture picture = pictureService.getById(pictureId);
-        ThrowUtils.throwIf(picture == null, ErrorCode.NOT_FOUND_ERROR, "图片不存在");
-        pictureService.checkPictureAuth(loginUser, picture);
-        // 与创建任务同样的合规要求：不合规的图本来就进不了 AI 流程
-        validPictureForAi(picture);
-
-        // 用库里存的地址取字节：这个 URL 是前端正在成功加载的地址，比反推 COS 对象键可靠
-        byte[] bytes;
-        try (HttpResponse response = HttpRequest.get(resolveBaseImage(picture))
-                .timeout(BASE_IMAGE_TIMEOUT_MILLIS)
-                .execute()) {
-            if (!response.isOk()) {
-                log.error("读取 AI 编辑底图失败, pictureId = {}, status = {}", pictureId, response.getStatus());
-                throw new BusinessException(ErrorCode.OPERATION_ERROR, "读取原图失败，请稍后重试");
-            }
-            bytes = response.bodyBytes();
-        } catch (BusinessException e) {
-            throw e;
-        } catch (Exception e) {
-            log.error("读取 AI 编辑底图异常, pictureId = {}", pictureId, e);
-            throw new BusinessException(ErrorCode.OPERATION_ERROR, "读取原图失败，请稍后重试");
-        }
-        ThrowUtils.throwIf(bytes == null || bytes.length == 0, ErrorCode.OPERATION_ERROR, "原图内容为空");
-
-        String picFormat = StrUtil.trimToEmpty(picture.getPicFormat()).toLowerCase();
-        AiImageEditBaseImageVO vo = new AiImageEditBaseImageVO();
-        vo.setPictureId(String.valueOf(picture.getId()));
-        vo.setDataUrl("data:" + resolveMimeType(picFormat) + ";base64," + Base64.getEncoder().encodeToString(bytes));
-        vo.setPicWidth(picture.getPicWidth());
-        vo.setPicHeight(picture.getPicHeight());
-        vo.setPicFormat(picFormat);
-        vo.setPicSize((long) bytes.length);
-        return vo;
-    }
-
-    /**
-     * 图像格式到 MIME 的映射，与接口文档「传值方式」的对照表一致
-     */
-    private String resolveMimeType(String picFormat) {
-        switch (picFormat) {
-            case "jpg":
-            case "jpeg":
-                return "image/jpeg";
-            case "png":
-                return "image/png";
-            case "webp":
-                return "image/webp";
-            case "bmp":
-                return "image/bmp";
-            case "tiff":
-                return "image/tiff";
-            default:
-                return "application/octet-stream";
-        }
     }
 
     // region 校验与参数组装
@@ -419,93 +280,44 @@ public class AiImageEditServiceImpl implements AiImageEditService {
     }
 
     /**
-     * 按功能组装接口 parameters，键名必须是接口要求的 snake_case。
-     * n 由 Api 层固定为 1（多图会成倍消耗额度），这里只放水印开关与各功能专属参数。
+     * 排除内容：接口已校验用户输入 <= 上限；默认词整段补在剩余空间里，放不下就只保留用户输入
      */
-    private Map<String, Object> buildParameters(AiImageEditFunctionEnum functionEnum, AiImageEditCreateRequest request) {
-        Map<String, Object> parameters = new HashMap<>();
-        parameters.put("watermark", aiImageEditProperties.isWatermark());
-        switch (functionEnum) {
-            case EXPAND: {
-                float topScale = validExpandScale(request.getTopScale());
-                float bottomScale = validExpandScale(request.getBottomScale());
-                float leftScale = validExpandScale(request.getLeftScale());
-                float rightScale = validExpandScale(request.getRightScale());
-                boolean noExpand = topScale == MIN_EXPAND_SCALE && bottomScale == MIN_EXPAND_SCALE
-                        && leftScale == MIN_EXPAND_SCALE && rightScale == MIN_EXPAND_SCALE;
-                ThrowUtils.throwIf(noExpand, ErrorCode.PARAMS_ERROR, "请至少设置一个方向的扩展比例");
-                parameters.put("top_scale", topScale);
-                parameters.put("bottom_scale", bottomScale);
-                parameters.put("left_scale", leftScale);
-                parameters.put("right_scale", rightScale);
-                break;
-            }
-            case STYLIZATION_ALL:
-            case DESCRIPTION_EDIT: {
-                parameters.put("strength", validStrength(request.getStrength()));
-                break;
-            }
-            case SUPER_RESOLUTION: {
-                parameters.put("upscale_factor", validUpscaleFactor(request.getUpscaleFactor()));
-                break;
-            }
-            case DOODLE: {
-                parameters.put("is_sketch", Boolean.TRUE.equals(request.getIsSketch()));
-                break;
-            }
-            default: {
-                // 其余功能只使用通用参数
-                break;
-            }
+    private String buildNegativePrompt(String userNegative) {
+        int max = aiImageEditProperties.getNegativePromptMaxLength();
+        String user = StrUtil.trimToEmpty(userNegative);
+        ThrowUtils.throwIf(user.length() > max, ErrorCode.PARAMS_ERROR, "排除内容不能超过 " + max + " 个字符");
+        String defaultNeg = StrUtil.trimToEmpty(aiImageEditProperties.getDefaultNegativePrompt());
+        if (StrUtil.isBlank(user)) {
+            return defaultNeg.length() > max ? defaultNeg.substring(0, max) : defaultNeg;
         }
-        return parameters;
-    }
-
-    private float validExpandScale(Float scale) {
-        if (scale == null) {
-            return MIN_EXPAND_SCALE;
+        if (StrUtil.isBlank(defaultNeg)) {
+            return user;
         }
-        ThrowUtils.throwIf(scale < MIN_EXPAND_SCALE || scale > MAX_EXPAND_SCALE, ErrorCode.PARAMS_ERROR,
-                "扩展比例需在 " + MIN_EXPAND_SCALE + " 到 " + MAX_EXPAND_SCALE + " 之间");
-        return scale;
-    }
-
-    private float validStrength(Float strength) {
-        if (strength == null) {
-            return DEFAULT_STRENGTH;
-        }
-        ThrowUtils.throwIf(strength < MIN_STRENGTH || strength > MAX_STRENGTH, ErrorCode.PARAMS_ERROR,
-                "修改幅度需在 0.0 到 1.0 之间");
-        return strength;
-    }
-
-    private int validUpscaleFactor(Integer upscaleFactor) {
-        if (upscaleFactor == null) {
-            return MIN_UPSCALE_FACTOR;
-        }
-        ThrowUtils.throwIf(upscaleFactor < MIN_UPSCALE_FACTOR || upscaleFactor > MAX_UPSCALE_FACTOR,
-                ErrorCode.PARAMS_ERROR, "超分放大倍数需在 1 到 4 之间");
-        return upscaleFactor;
+        String combined = user + ", " + defaultNeg;
+        return combined.length() <= max ? combined : user;
     }
 
     /**
-     * 涂抹蒙版只接受前端生成的黑白图像 base64（不落 COS，避免污染图库并占用空间额度）。
-     * 接口要求蒙版分辨率与原图一致，这一点由前端保证，后端不做解码校验。
+     * 按输入图比例算输出尺寸，长边取配置上限；极端长图交给模型 auto。
+     * qwen-image-3.0 的 1K/2K 同价，默认走 2K 对"让图更清晰"更有利
      */
-    private String resolveMaskImage(String maskImage, AiImageEditFunctionEnum functionEnum) {
-        String value = StrUtil.trim(maskImage);
-        if (functionEnum.isNeedMask()) {
-            ThrowUtils.throwIf(StrUtil.isBlank(value), ErrorCode.PARAMS_ERROR, "局部重绘需要提供涂抹区域图像");
-        } else {
-            ThrowUtils.throwIf(StrUtil.isNotBlank(value), ErrorCode.PARAMS_ERROR, "当前功能不需要涂抹区域图像");
-        }
-        if (StrUtil.isBlank(value)) {
+    private String buildOutputSize(Picture picture) {
+        Integer width = picture.getPicWidth();
+        Integer height = picture.getPicHeight();
+        if (width == null || height == null || width <= 0 || height <= 0) {
             return null;
         }
-        ThrowUtils.throwIf(value.length() > MAX_MASK_BASE64_LENGTH, ErrorCode.PARAMS_ERROR,
-                "涂抹区域图像过大，请降低分辨率后重试");
-        // 裸 base64 补上前缀，接口要求格式为 data:{MIME_type};base64,{base64_data}
-        return value.startsWith("data:") ? value : "data:image/png;base64," + value;
+        int longSide = Math.max(width, height);
+        int shortSide = Math.min(width, height);
+        if (longSide / (double) shortSide > 8) {
+            return null;
+        }
+        int targetLong = aiImageEditProperties.getOutputMaxSide();
+        int targetShort = (int) Math.round(targetLong * (shortSide / (double) longSide));
+        if (targetShort < MIN_SIDE_PIXEL) {
+            return null;
+        }
+        return width >= height ? targetLong + "*" + targetShort : targetShort + "*" + targetLong;
     }
 
     /**
@@ -558,54 +370,7 @@ public class AiImageEditServiceImpl implements AiImageEditService {
     }
 
     /**
-     * 占一个全局并发槽位。百炼对 wanx2.1-imageedit 只给 2 个并发，且整个 API Key 共用，
-     * 而"每分钟提交几次"这种频率闸挡不住"同时有 3 个任务在跑"，所以必须单独控。
-     * 用 ZSet 而不是计数器：成员带占位时间戳，进程崩溃没释放的槽位会随超时自动回收，不会永久卡死。
-     * 先占再校验、超了就退自己的 —— 并发下最坏是"多拒绝一个请求"，绝不会放行超过上限
-     *
-     * @return 槽位 id，交给任务记录保存；上限配成 0 时返回 null 表示不控
-     */
-    private String acquireSlot() {
-        int max = aiImageEditProperties.getMaxConcurrentTasks();
-        if (max <= 0) {
-            return null;
-        }
-        long now = System.currentTimeMillis();
-        long staleBefore = now - Duration.ofMinutes(aiImageEditProperties.getTaskMaxRunningMinutes()).toMillis();
-        stringRedisTemplate.opsForZSet().removeRangeByScore(INFLIGHT_KEY, 0.0, (double) staleBefore);
-
-        String slotId = IdUtil.fastSimpleUUID();
-        stringRedisTemplate.opsForZSet().add(INFLIGHT_KEY, slotId, now);
-        // 键级兜底：只要还有活跃槽位就续期，全空时让它自己消失
-        stringRedisTemplate.expire(INFLIGHT_KEY, Duration.ofHours(ALIYUN_RESULT_KEEP_HOURS));
-
-        Long holding = stringRedisTemplate.opsForZSet().size(INFLIGHT_KEY);
-        if (holding != null && holding > max) {
-            releaseSlot(slotId);
-            throw new BusinessException(ErrorCode.OPERATION_ERROR,
-                    "当前 AI 编辑使用人数已满（同时最多 " + max + " 个任务），请稍后再试");
-        }
-        return slotId;
-    }
-
-    private void releaseSlot(String slotId) {
-        if (StrUtil.isNotBlank(slotId)) {
-            stringRedisTemplate.opsForZSet().remove(INFLIGHT_KEY, slotId);
-        }
-    }
-
-    /**
-     * 从任务记录里取槽位并释放。ZREM 幂等，反复轮询到终态也不会多放
-     */
-    private void releaseSlotOf(JSONObject record) {
-        if (record != null) {
-            releaseSlot(record.getStr("slotId"));
-        }
-    }
-
-    /**
-     * 提交频率护栏：按分钟分桶计数。桶号写在 key 里，所以 EXPIRE 只是清理手段，
-     * 万一漏设也会随桶号自然作废，不会把用户永久锁死。超限时不回滚计数——固定窗口本来就该只放 N 个进去。
+     * 单用户提交频率护栏：按分钟分桶计数。超限时不回滚计数——固定窗口本来就该只放 N 个进去
      */
     private void checkSubmitRate(Long userId) {
         int limit = aiImageEditProperties.getSubmitRatePerMinute();
@@ -617,6 +382,22 @@ public class AiImageEditServiceImpl implements AiImageEditService {
         stringRedisTemplate.expire(key, Duration.ofSeconds(120));
         ThrowUtils.throwIf(count != null && count > limit, ErrorCode.OPERATION_ERROR,
                 "提交太频繁，每分钟最多 " + limit + " 次，请稍后再试");
+    }
+
+    /**
+     * 全局提交频率护栏：模型 RPM 是整个 API Key 共用的，单用户限频挡不住多人同时刷。
+     * 固定分钟桶只限总量、不防突发，极端集中提交仍可能被供应商按 RPS 拒绝，由错误码映射兜底
+     */
+    private void checkGlobalRate() {
+        int limit = aiImageEditProperties.getGlobalRatePerMinute();
+        if (limit <= 0) {
+            return;
+        }
+        String key = GLOBAL_RATE_KEY_PREFIX + (System.currentTimeMillis() / 60_000L);
+        Long count = stringRedisTemplate.opsForValue().increment(key);
+        stringRedisTemplate.expire(key, Duration.ofSeconds(120));
+        ThrowUtils.throwIf(count != null && count > limit, ErrorCode.OPERATION_ERROR,
+                "当前 AI 改图请求较多，请稍后再试");
     }
 
     /**
@@ -663,7 +444,7 @@ public class AiImageEditServiceImpl implements AiImageEditService {
     // endregion
 
     /**
-     * 把百炼错误码翻译成用户能看懂的文案；配置类错误只记日志，不把细节暴露给前端
+     * 把百炼错误码翻译成用户能看懂的文案；原始错误只记日志，不暴露给前端
      */
     private String toUserMessage(String code, String message) {
         if (StrUtil.isBlank(code)) {
@@ -672,13 +453,13 @@ public class AiImageEditServiceImpl implements AiImageEditService {
         log.error("AI 图片编辑接口返回错误, code = {}, message = {}", code, message);
         switch (code) {
             case "InvalidParameter":
-                // 这个错误码覆盖参数/图片/提示词等多种情况，直接把百炼原文带出来才排得动。
-                // 对外上线前应改回笼统文案，避免暴露第三方服务的内部错误信息。
-                return "请求参数不符合要求：" + StrUtil.blankToDefault(message, "请检查图片与参数");
+                return "请求参数不符合要求，请检查图片与提示词";
             case "DataInspectionFailed":
                 return "图片或提示词可能包含敏感内容，请修改后重试";
             case "IPInfringementSuspect":
                 return "输入内容涉嫌侵权，请更换图片";
+            case "Arrearage":
+                return "AI 服务余额不足，请联系管理员";
             case "InternalError":
                 return "AI 服务异常，请稍后重试";
             case "InvalidApiKey":
