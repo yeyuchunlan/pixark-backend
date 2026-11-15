@@ -8,9 +8,7 @@ import cn.hutool.json.JSONUtil;
 import com.yeyuchunlan.pixarkbackend.api.imagesearch.ImageSearchSelector;
 import com.yeyuchunlan.pixarkbackend.api.imagesearch.ImageSearchService;
 import com.yeyuchunlan.pixarkbackend.api.imagesearch.model.ImageSearchResult;
-import com.yeyuchunlan.pixarkbackend.api.imagesearch.model.ImageSearchTaskMessage;
 import com.yeyuchunlan.pixarkbackend.config.ImageSearchProperties;
-import com.yeyuchunlan.pixarkbackend.config.RabbitImageSearchConfig;
 import com.yeyuchunlan.pixarkbackend.exception.BusinessException;
 import com.yeyuchunlan.pixarkbackend.exception.ErrorCode;
 import com.yeyuchunlan.pixarkbackend.exception.ThrowUtils;
@@ -21,8 +19,9 @@ import com.yeyuchunlan.pixarkbackend.service.ImageSearchTaskService;
 import com.yeyuchunlan.pixarkbackend.service.PictureService;
 import com.yeyuchunlan.pixarkbackend.service.UserService;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.amqp.rabbit.core.RabbitTemplate;
+import org.springframework.core.task.TaskRejectedException;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 import org.springframework.stereotype.Service;
 
 import javax.annotation.Resource;
@@ -30,7 +29,7 @@ import java.time.Duration;
 import java.util.List;
 
 /**
- * 以图搜图任务：接口侧只入队 + 读写 Redis 状态，真正的爬取由消费者串行执行。
+ * 以图搜图任务：接口侧只提交任务 + 读写 Redis 状态，真正的爬取由单线程池串行执行。
  * 任务状态存在 Redis 而不是数据库 —— 它只有几十秒的生命周期，且没有任何东西需要按它查询。
  */
 @Slf4j
@@ -50,8 +49,8 @@ public class ImageSearchTaskServiceImpl implements ImageSearchTaskService {
 
     @Resource
     private StringRedisTemplate stringRedisTemplate;
-    @Resource
-    private RabbitTemplate rabbitTemplate;
+    @Resource(name = "imageSearchExecutor")
+    private ThreadPoolTaskExecutor imageSearchExecutor;
     @Resource
     private PictureService pictureService;
     @Resource
@@ -84,80 +83,71 @@ public class ImageSearchTaskServiceImpl implements ImageSearchTaskService {
         // 确认要真爬了才判断冷却：冷却期内直接拒，避免"已经被封还猛撞"
         ThrowUtils.throwIf(isCoolingDown(), ErrorCode.OPERATION_ERROR, "搜索服务暂时不可用，请稍后再试");
         checkRateLimit(loginUser.getId());
+        // 记录必须先于提交写入：反过来会让后台线程抢在写入前读到空记录、当成过期任务丢弃
         saveRecord(taskId, newRecord(loginUser, pictureId, STATUS_PENDING));
-
-        ImageSearchTaskMessage message = new ImageSearchTaskMessage();
-        message.setTaskId(taskId);
-        message.setPictureId(pictureId);
-        message.setProvider(resolvedProvider);
-        message.setUserId(loginUser.getId());
-        message.setRetryCount(0);
         try {
-            rabbitTemplate.convertAndSend(RabbitImageSearchConfig.SEARCH_EXCHANGE,
-                    RabbitImageSearchConfig.SEARCH_ROUTING_KEY, message);
-        } catch (RuntimeException e) {
-            // broker 不可用时别留下永远 PENDING 的僵尸任务。
-            // 记录必须先于投递写入：反过来会让消费者抢在写入前拿到消息、被下面的幂等闸门当成过期丢弃
-            finish(taskId, STATUS_FAILED, null, "搜索服务暂时不可用，请稍后再试");
-            throw e;
+            imageSearchExecutor.execute(() -> executeTask(taskId, pictureId, resolvedProvider));
+        } catch (TaskRejectedException e) {
+            // 队列满：不留僵尸 PENDING，让用户稍后可以重试
+            finish(taskId, STATUS_FAILED, null, "当前使用人数较多，请稍后重试");
+            throw new BusinessException(ErrorCode.OPERATION_ERROR, "当前使用人数较多，请稍后重试");
         }
         return toTaskVO(taskId, STATUS_PENDING, null, null);
     }
 
     /**
-     * 消费者调用。图不存在这类"重试也没用"的失败就地置终态，只有网络/解析异常才往外抛给重试逻辑
+     * 后台任务体：任何异常都必须吃掉并写成 FAILED，否则线程死掉、任务永远停在 PENDING
      */
-    @Override
-    public void executeTask(ImageSearchTaskMessage message) {
-        String taskId = message.getTaskId();
+    private void executeTask(String taskId, Long pictureId, String provider) {
         JSONObject record = readRecord(taskId);
-        // 幂等闸门：消息重投或进程重启后重复消费时，已终结的任务不会再打一次百度。
-        // record 为 null 说明任务记录已过期或被清掉，同样直接丢弃，不要再去爬百度
+        // 幂等闸门：任务记录已过期或被清掉就直接丢弃，不要再去爬百度
         if (record == null || isFinished(record.getStr("taskStatus"))) {
             return;
         }
-        String provider = resolveProvider(message.getProvider());
-        // 排队期间同图的另一条消息可能已经把结果爬回来了，这里再查一次缓存；
-        // 放在冷却判断之前，是因为命中缓存根本不碰百度，没必要被冷却拦住
-        List<ImageSearchResult> cached = readResultCache(provider, message.getPictureId());
-        if (cached != null) {
-            finish(taskId, STATUS_SUCCEEDED, cached, null);
-            return;
-        }
-        // 确实要爬了才判断冷却：就地失败并 ack，避免把队列变成撞墙机
-        if (isCoolingDown()) {
-            finish(taskId, STATUS_FAILED, null, "搜索服务暂时不可用，请稍后再试");
-            return;
-        }
-        Picture picture = pictureService.getById(message.getPictureId());
-        if (picture == null) {
-            finish(taskId, STATUS_FAILED, null, "图片不存在或已被删除");
-            return;
-        }
-        String thumbnailUrl = picture.getThumbnailUrl();
-        String searchUrl = StrUtil.isNotBlank(thumbnailUrl) ? thumbnailUrl : picture.getUrl();
-        if (StrUtil.isBlank(searchUrl)) {
-            finish(taskId, STATUS_FAILED, null, "图片没有可用的访问地址");
-            return;
-        }
+        try {
+            String resolvedProvider = resolveProvider(provider);
+            // 排队期间同图的另一条任务可能已经把结果爬回来了，这里再查一次缓存；
+            // 放在冷却判断之前，是因为命中缓存根本不碰百度，没必要被冷却拦住
+            List<ImageSearchResult> cached = readResultCache(resolvedProvider, pictureId);
+            if (cached != null) {
+                finish(taskId, STATUS_SUCCEEDED, cached, null);
+                return;
+            }
+            // 确实要爬了才判断冷却：就地失败，避免把线程池变成撞墙机
+            if (isCoolingDown()) {
+                finish(taskId, STATUS_FAILED, null, "搜索服务暂时不可用，请稍后再试");
+                return;
+            }
+            Picture picture = pictureService.getById(pictureId);
+            if (picture == null) {
+                finish(taskId, STATUS_FAILED, null, "图片不存在或已被删除");
+                return;
+            }
+            String thumbnailUrl = picture.getThumbnailUrl();
+            String searchUrl = StrUtil.isNotBlank(thumbnailUrl) ? thumbnailUrl : picture.getUrl();
+            if (StrUtil.isBlank(searchUrl)) {
+                finish(taskId, STATUS_FAILED, null, "图片没有可用的访问地址");
+                return;
+            }
 
-        record.set("taskStatus", STATUS_RUNNING);
-        saveRecord(taskId, record);
+            record.set("taskStatus", STATUS_RUNNING);
+            saveRecord(taskId, record);
 
-        ImageSearchService imageSearchService = imageSearchSelector.pick(provider);
-        List<ImageSearchResult> results = imageSearchService.search(searchUrl);
+            ImageSearchService imageSearchService = imageSearchSelector.pick(resolvedProvider);
+            List<ImageSearchResult> results = imageSearchService.search(searchUrl);
 
-        // 结果按「服务商 + 图片」缓存，同一张图下次搜索不再爬百度；空列表也是百度的有效答复，同样缓存
-        writeResultCache(provider, message.getPictureId(), results);
-        clearFailures();
-        record.set("taskStatus", STATUS_SUCCEEDED);
-        record.set("results", results);
-        saveRecord(taskId, record);
-    }
-
-    @Override
-    public void markFailed(String taskId, String failReason) {
-        finish(taskId, STATUS_FAILED, null, failReason);
+            // 结果按「服务商 + 图片」缓存，同一张图下次搜索不再爬百度；空列表也是百度的有效答复，同样缓存
+            writeResultCache(resolvedProvider, pictureId, results);
+            clearFailures();
+            record.set("taskStatus", STATUS_SUCCEEDED);
+            record.set("results", results);
+            saveRecord(taskId, record);
+        } catch (Exception e) {
+            log.error("以图搜图任务执行失败: taskId = {}, pictureId = {}", taskId, pictureId, e);
+            // 累计连续失败次数，到阈值就让全局进冷却，后面一段时间谁都不去碰百度
+            recordFailure();
+            finish(taskId, STATUS_FAILED, null, "搜索失败，请稍后重试");
+        }
     }
 
     @Override
@@ -177,7 +167,7 @@ public class ImageSearchTaskServiceImpl implements ImageSearchTaskService {
     }
 
     /**
-     * 写终态。任务记录可能已因超时被清掉，此时只记日志，不该把消费者带崩
+     * 写终态。任务记录可能已因超时被清掉，此时只记日志，不该把后台线程带崩
      */
     private void finish(String taskId, String status, List<ImageSearchResult> results, String failReason) {
         JSONObject record = readRecord(taskId);
@@ -247,8 +237,10 @@ public class ImageSearchTaskServiceImpl implements ImageSearchTaskService {
         return Boolean.TRUE.equals(stringRedisTemplate.hasKey(COOLDOWN_KEY));
     }
 
-    @Override
-    public void recordFailure() {
+    /**
+     * 记一次执行失败，连续累计到阈值就进入冷却期
+     */
+    private void recordFailure() {
         int threshold = imageSearchProperties.getFailureThreshold();
         if (threshold <= 0) {
             return;

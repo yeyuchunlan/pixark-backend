@@ -29,17 +29,6 @@ spring:
     host: 127.0.0.1  # Redis 地址，登录会话和各类缓存放这里
     port: 6379       # Redis 端口
     timeout: 5000    # 等 Redis 响应多久算超时（毫秒）
-  rabbitmq:
-    host: 127.0.0.1                    # 消息队列地址，以图搜图的任务先进队列
-    port: 5672                         # 队列端口（管理后台是 15672，不是这个）
-    username: ${RABBITMQ_USER:pixark}  # 队列账号，默认 pixark，可被环境变量覆盖
-    password: ${RABBITMQ_PASSWORD:}    # 队列密码，默认为空，需要由环境变量提供
-    listener:
-      simple:
-        concurrency: 1            # 消费队列任务的线程数
-        max-concurrency: 1        # 上面那个线程数允许自动扩到的上限
-        prefetch: 1               # 一次预取几条任务（键名只能叫 prefetch，写错不报错、静默退回 250）
-        acknowledge-mode: manual  # 任务处理完才向队列确认（改成 auto 也不报错，但重启会丢任务）
   session:
     store-type: redis  # 登录会话存放在哪里
     timeout: 30d       # 会话在 Redis 里的存活时间
@@ -62,7 +51,7 @@ mybatis-plus:
 # 以图搜图（百度逆向）
 image-search:
   default-provider: baidu  # 使用哪家图搜服务
-  max-retry: 3             # 一个任务失败后最多重试几次，用完进死信队列
+  queue-capacity: 50       # 后台线程池排队上限，积压超过就拒绝新任务
   task-ttl-minutes: 60     # 任务进度和结果在 Redis 里存多久
   result-ttl-hours: 24     # 同一张图的搜索结果缓存多久，命中就不再爬
   rate-per-minute: 2       # 单个用户每分钟最多提交几个任务，0 或负数为不限
@@ -110,6 +99,10 @@ picture-batch-source:
 # 游客浏览限制
 guest-picture:
   view-limit: 30  # 未登录用户每次查询最多返回多少张图
+
+# 分享页 meta 注入：前端构建产物（index.html）所在目录，后端读它注入每图 OG/JSON-LD
+pixark:
+  www-root: ${WWW_ROOT:../pixark-frontend/dist}  # 本机开发相对 backend 目录；服务器由 prod 配置覆盖
 
 # 登录失败限流
 login-security:

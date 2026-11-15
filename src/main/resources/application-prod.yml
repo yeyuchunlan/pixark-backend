@@ -8,8 +8,6 @@ spring:
   redis:
     host: redis                  # Redis 地址（docker 服务名）
     password: ${REDIS_PASSWORD}  # Redis 密码，来自 .env
-  rabbitmq:
-    host: rabbitmq  # 消息队列地址（docker 服务名）
 
 cos:
   client:
@@ -22,3 +20,7 @@ cos:
 ai-image-edit:
   api-key: ${DASHSCOPE_API_KEY}            # 百炼 API Key
   workspace-id: ${DASHSCOPE_WORKSPACE_ID}  # 百炼业务空间 ID
+
+# 宿主机站点目录，compose 以同路径只读挂载进容器
+pixark:
+  www-root: ${WWW_ROOT:/www/wwwroot/pixark}

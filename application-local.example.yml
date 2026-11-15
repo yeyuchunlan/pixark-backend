@@ -10,10 +10,6 @@ spring:
     url: jdbc:mysql://localhost:3306/pixark?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=Asia/Shanghai&characterEncoding=utf8
     username: root
     password: your-mysql-password
-  rabbitmq:
-    # 本机 RabbitMQ 默认账号；如果使用项目 deploy 里的容器，改成 .env 里的账号
-    username: guest
-    password: guest
   # 本机 Redis 没有密码时不需要配置；有密码就取消注释并填写
   # redis:
   #   host: localhost

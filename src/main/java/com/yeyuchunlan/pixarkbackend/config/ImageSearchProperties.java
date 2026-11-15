@@ -18,9 +18,9 @@ public class ImageSearchProperties {
     private String defaultProvider = "baidu";
 
     /**
-     * 首次执行之外还允许重试几次，用完进死信队列并置任务失败
+     * 后台线程池的排队上限，积压超过就拒绝新任务
      */
-    private int maxRetry = 3;
+    private int queueCapacity = 50;
 
     /**
      * 任务状态与结果在 Redis 里的保留时长（分钟）。百度返回的地址本身有时效，不必留太久
@@ -38,7 +38,7 @@ public class ImageSearchProperties {
     private int ratePerMinute = 2;
 
     /**
-     * 连续失败多少次就进冷却。按"执行失败次数"计，所以一个任务彻底失败会贡献 1 + maxRetry 次
+     * 连续失败多少次就进冷却。一个任务失败计 1 次，成功一次清零
      */
     private int failureThreshold = 3;
 

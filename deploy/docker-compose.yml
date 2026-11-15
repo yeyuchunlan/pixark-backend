@@ -1,6 +1,6 @@
 name: pixark
 
-# 四个容器的日志都限死在 20m×5，否则 json 日志会无声无息吃掉系统盘
+# 三个容器的日志都限死在 20m×5，否则 json 日志会无声无息吃掉系统盘
 x-logging: &logging
   driver: json-file
   options:
@@ -69,29 +69,6 @@ services:
     mem_limit: 320m
     logging: *logging
 
-  rabbitmq:
-    image: rabbitmq:3.11-management
-    container_name: pixark-rabbitmq
-    restart: unless-stopped
-    # RabbitMQ 用"节点名"认数据目录。不固定 hostname，容器重建后节点名会变，
-    # 老队列会被当成另一个节点的数据、看起来全丢了
-    hostname: pixark-rabbit
-    environment:
-      TZ: Asia/Shanghai
-      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER}
-      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD}
-    volumes:
-      - ./data/rabbitmq:/var/lib/rabbitmq
-    healthcheck:
-      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
-      interval: 15s
-      timeout: 10s
-      retries: 10
-      start_period: 40s
-    # 内存高水位默认按宿主机 40% 算（≈1.4G），对这台机器太贪；限到 350m 后水位≈140m
-    mem_limit: 350m
-    logging: *logging
-
   backend:
     image: eclipse-temurin:11-jre
     container_name: pixark-backend
@@ -100,8 +77,6 @@ services:
       mysql:
         condition: service_healthy
       redis:
-        condition: service_healthy
-      rabbitmq:
         condition: service_healthy
     # .env 的键名和 application-prod.yml 里的 ${} 占位符一一对应，只维护一份清单
     env_file: .env
@@ -113,6 +88,8 @@ services:
       - "127.0.0.1:8123:8123"
     volumes:
       - ./app/app.jar:/app/app.jar:ro
+      # 分享 meta 注入要读前端入口 index.html，宿主机站点目录同路径只读挂载
+      - ${WWW_ROOT:-/www/wwwroot/pixark}:${WWW_ROOT:-/www/wwwroot/pixark}:ro
     command: ["java", "-Xms256m", "-Xmx512m", "-jar", "/app/app.jar"]
     mem_limit: 768m
     logging: *logging

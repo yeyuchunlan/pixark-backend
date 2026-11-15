@@ -94,13 +94,6 @@
             <groupId>org.springframework.session</groupId>
             <artifactId>spring-session-data-redis</artifactId>
         </dependency>
-                <!-- 以图搜图接入 RabbitMQ 排队用（消费者串行，避免并发爬百度）。
-             版本由下方 import 的 spring-boot-dependencies BOM 统一管理，这里不要写 <version>，
-             否则会和 BOM 打架；实际解析出 spring-amqp/spring-rabbit 2.4.8 + amqp-client 5.14.2 -->
-        <dependency>
-            <groupId>org.springframework.boot</groupId>
-            <artifactId>spring-boot-starter-amqp</artifactId>
-        </dependency>
     </dependencies>
     <dependencyManagement>
         <dependencies>
