@@ -16,6 +16,7 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.util.HtmlUtils;
 
 import javax.annotation.Resource;
+import javax.servlet.http.HttpServletRequest;
 import java.io.File;
 import java.util.regex.Matcher;
 
@@ -34,7 +35,7 @@ public class ShareMetaController {
     private String wwwRoot;
 
     @GetMapping(value = "/picture/{id}", produces = "text/html;charset=UTF-8")
-    public String pictureSharePage(@PathVariable long id) {
+    public String pictureSharePage(@PathVariable long id, HttpServletRequest request) {
         String html = readShell();
         Picture picture = pictureService.getById(id);
         if (picture == null || picture.getSpaceId() != null
@@ -45,7 +46,10 @@ public class ShareMetaController {
         String title = name + " · PixArk.cloud";
         String desc = HtmlUtils.htmlEscape(StrUtil.blankToDefault(picture.getIntroduction(),
                 picture.getName() + " —— 在 PixArk.cloud 查看高清原图"));
-        String image = HtmlUtils.htmlEscape(picture.getUrl());
+        // og:image 用 jpg 缩略图：微信等 IM 对 webp 原图缩略支持不稳，jpg 出图率更高
+        String image = HtmlUtils.htmlEscape(StrUtil.blankToDefault(picture.getThumbnailUrl(), picture.getUrl()));
+        String proto = StrUtil.blankToDefault(request.getHeader("X-Forwarded-Proto"), "https");
+        String shareUrl = HtmlUtils.htmlEscape(proto + "://" + request.getHeader("Host") + "/picture/" + id);
         html = html.replaceFirst("<title>[^<]*</title>", Matcher.quoteReplacement("<title>" + title + "</title>"));
         html = html.replaceFirst("<meta property=\"og:title\" content=\"[^\"]*\" */>",
                 Matcher.quoteReplacement("<meta property=\"og:title\" content=\"" + title + "\" />"));
@@ -57,12 +61,7 @@ public class ShareMetaController {
                 Matcher.quoteReplacement("<meta name=\"description\" content=\"" + desc + "\" />"));
 
         StringBuilder head = new StringBuilder();
-        if (picture.getPicWidth() != null) {
-            head.append("<meta property=\"og:image:width\" content=\"").append(picture.getPicWidth()).append("\" />\n");
-        }
-        if (picture.getPicHeight() != null) {
-            head.append("<meta property=\"og:image:height\" content=\"").append(picture.getPicHeight()).append("\" />\n");
-        }
+        head.append("<meta property=\"og:url\" content=\"").append(shareUrl).append("\" />\n");
         head.append("<meta name=\"twitter:card\" content=\"summary_large_image\" />\n");
         head.append("<script type=\"application/ld+json\">").append(buildJsonLd(picture)).append("</script>\n");
         return html.replace("</head>", head + "</head>");
