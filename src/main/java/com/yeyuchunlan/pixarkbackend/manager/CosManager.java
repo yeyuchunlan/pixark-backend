@@ -1,9 +1,15 @@
 package com.yeyuchunlan.pixarkbackend.manager;
 
 import cn.hutool.core.io.FileUtil;
+import cn.hutool.core.util.StrUtil;
 import com.qcloud.cos.COSClient;
 import com.qcloud.cos.model.COSObject;
+import com.qcloud.cos.model.COSObjectSummary;
+import com.qcloud.cos.model.DeleteObjectsRequest;
+import com.qcloud.cos.model.DeleteObjectsRequest.KeyVersion;
 import com.qcloud.cos.model.GetObjectRequest;
+import com.qcloud.cos.model.ListObjectsRequest;
+import com.qcloud.cos.model.ObjectListing;
 import com.qcloud.cos.model.PutObjectRequest;
 import com.qcloud.cos.model.PutObjectResult;
 import com.qcloud.cos.model.ciModel.persistence.PicOperations;
@@ -101,8 +107,42 @@ public class CosManager {
         cosClient.deleteObject(cosClientConfig.getBucket(), key);
     }
 
+    /**
+     * 按完整访问 URL 删除对象，URL 不属于本存储桶时静默跳过
+     *
+     * @param url 完整访问 URL，如 https://host/avatar/1/abc.jpg
+     */
+    public void deleteObjectByUrl(String url) {
+        String host = cosClientConfig.getHost();
+        if (StrUtil.isBlank(url) || !url.startsWith(host + "/")) {
+            return;
+        }
+        deleteObject(url.substring(host.length() + 1));
+    }
 
-
+    /**
+     * 删除指定前缀下的所有对象
+     *
+     * @param prefix 对象键前缀，如 avatar/1/
+     */
+    public void deleteObjectsByPrefix(String prefix) {
+        ListObjectsRequest listRequest = new ListObjectsRequest()
+                .withBucketName(cosClientConfig.getBucket())
+                .withPrefix(prefix);
+        List<KeyVersion> keys = new ArrayList<>();
+        ObjectListing listing;
+        do {
+            listing = cosClient.listObjects(listRequest);
+            for (COSObjectSummary summary : listing.getObjectSummaries()) {
+                keys.add(new KeyVersion(summary.getKey()));
+            }
+            listRequest.setMarker(listing.getNextMarker());
+        } while (listing.isTruncated());
+        if (keys.isEmpty()) {
+            return;
+        }
+        cosClient.deleteObjects(new DeleteObjectsRequest(cosClientConfig.getBucket()).withKeys(keys));
+    }
 
 }
 

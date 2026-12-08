@@ -1,17 +1,16 @@
 package com.yeyuchunlan.pixarkbackend.controller;
 
 
-import cn.hutool.core.util.ObjUtil;
-import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
+
 import com.yeyuchunlan.pixarkbackend.annotation.AuthCheck;
 import com.yeyuchunlan.pixarkbackend.common.BaseResponse;
 import com.yeyuchunlan.pixarkbackend.common.ResultUtils;
 import com.yeyuchunlan.pixarkbackend.constant.UserConstant;
-import com.yeyuchunlan.pixarkbackend.exception.BusinessException;
+
 import com.yeyuchunlan.pixarkbackend.exception.ErrorCode;
 import com.yeyuchunlan.pixarkbackend.exception.ThrowUtils;
 import com.yeyuchunlan.pixarkbackend.model.dto.space.analyze.*;
-import com.yeyuchunlan.pixarkbackend.model.entity.Picture;
+
 import com.yeyuchunlan.pixarkbackend.model.entity.Space;
 import com.yeyuchunlan.pixarkbackend.model.entity.User;
 import com.yeyuchunlan.pixarkbackend.model.vo.space.analyze.*;
@@ -26,8 +25,7 @@ import org.springframework.web.bind.annotation.RestController;
 import javax.annotation.Resource;
 import javax.servlet.http.HttpServletRequest;
 import java.util.List;
-import java.util.Map;
-import java.util.stream.Collectors;
+
 
 /**
  * 空间分析接口，提供空间资源使用情况与图片分类维度的统计分析能力

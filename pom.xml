@@ -115,15 +115,6 @@
     </dependencyManagement>
 
     <build>
-        <resources>
-            <resource>
-                <directory>src/main/resources</directory>
-                <!-- 本机配置含真实密钥，只用于本地开发，绝不进 jar -->
-                <excludes>
-                    <exclude>application-local.yml</exclude>
-                </excludes>
-            </resource>
-        </resources>
         <plugins>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>

@@ -1,7 +1,5 @@
 package com.yeyuchunlan.pixarkbackend.manager;
 
-import cn.hutool.core.util.StrUtil;
-import com.yeyuchunlan.pixarkbackend.config.CosClientConfig;
 import com.yeyuchunlan.pixarkbackend.exception.ErrorCode;
 import com.yeyuchunlan.pixarkbackend.exception.ThrowUtils;
 import com.yeyuchunlan.pixarkbackend.model.entity.Picture;
@@ -38,9 +36,6 @@ public class UserDeletionManager {
     @Resource
     private CosManager cosManager;
 
-    @Resource
-    private CosClientConfig cosClientConfig;
-
     /**
      * 删除用户及其全部内容：空间（含空间内图片）→ 公共图库图片 → 头像 → 账号行
      *
@@ -72,8 +67,8 @@ public class UserDeletionManager {
             pictureService.deletePicture(picture.getId(), operator);
         }
 
-        // 3. 头像对象（只清本桶内的）
-        clearAvatar(oldUser.getUserAvatar());
+        // 3. 头像对象：当前 URL 指向的文件，加上该用户头像目录下可能残留的历史文件
+        clearAvatar(userId, oldUser.getUserAvatar());
 
         // 4. 最后删账号行，前面任何一步失败时账号还在，管理员可以重试
         userService.deleteUserAccount(userId);
@@ -81,19 +76,12 @@ public class UserDeletionManager {
                 userId, spaces.size(), publicPictures.size());
     }
 
-    private void clearAvatar(String avatarUrl) {
-        if (StrUtil.isBlank(avatarUrl)) {
-            return;
-        }
-        String host = cosClientConfig.getHost();
-        if (!avatarUrl.startsWith(host + "/")) {
-            log.warn("头像不在当前存储桶内，跳过清理, avatarUrl = {}", avatarUrl);
-            return;
-        }
+    private void clearAvatar(long userId, String avatarUrl) {
         try {
-            cosManager.deleteObject(avatarUrl.substring(host.length() + 1));
+            cosManager.deleteObjectByUrl(avatarUrl);
+            cosManager.deleteObjectsByPrefix(String.format("avatar/%s/", userId));
         } catch (Exception e) {
-            log.error("清理头像文件失败, avatarUrl = {}", avatarUrl, e);
+            log.error("清理头像文件失败, userId = {}, avatarUrl = {}", userId, avatarUrl, e);
         }
     }
 }
