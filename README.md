@@ -80,7 +80,7 @@ mysql -uroot -p pixark < sql/create_table.sql
 仓库里提供了一个**只含占位符**的模板 `application-local.example.yml`。复制成 `application-local.yml` 后填写自己的值：
 
 ```bash
-cp application-local.example.yml application-local.yml
+cp application-local.example application-local.yml
 ```
 
 `application-local.yml` 已在 `.gitignore` 中，不会被提交；模板文件本身可以提交。

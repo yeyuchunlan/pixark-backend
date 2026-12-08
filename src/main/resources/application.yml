@@ -12,10 +12,8 @@ cors:
   allowed-origins:
 
 spring:
-  config:
-    # 本机配置放在项目根目录（不在 resources 里），不会被打进 jar；
-    # 文件内的 on-profile: local 保证只在 local profile 下生效，生产环境自动忽略
-    import: optional:file:./application-local.yml
+  profiles:
+    active: local
   application:
     name: pixark-backend  # 应用名
   # 下面这一组是本机默认值，服务器上由 application-prod.yml 覆盖
