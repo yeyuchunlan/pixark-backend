@@ -1,14 +1,19 @@
 package com.yeyuchunlan.pixarkbackend.service.impl;
 
 import cn.hutool.core.collection.CollUtil;
+import cn.hutool.core.io.FileUtil;
 import cn.hutool.core.util.ObjUtil;
+import cn.hutool.core.util.RandomUtil;
 import cn.hutool.core.util.StrUtil;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
+import com.yeyuchunlan.pixarkbackend.config.CosClientConfig;
 import com.yeyuchunlan.pixarkbackend.config.LoginSecurityProperties;
 import com.yeyuchunlan.pixarkbackend.exception.BusinessException;
 import com.yeyuchunlan.pixarkbackend.exception.ErrorCode;
 import com.yeyuchunlan.pixarkbackend.exception.ThrowUtils;
+import com.yeyuchunlan.pixarkbackend.manager.CosManager;
+import com.yeyuchunlan.pixarkbackend.model.dto.user.UserEditRequest;
 import com.yeyuchunlan.pixarkbackend.model.dto.user.UserQueryRequest;
 import com.yeyuchunlan.pixarkbackend.model.entity.User;
 import com.yeyuchunlan.pixarkbackend.model.enums.UserRoleEnum;
@@ -23,14 +28,17 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.DigestUtils;
+import org.springframework.web.multipart.MultipartFile;
 
 import javax.annotation.Resource;
 import javax.servlet.http.HttpServletRequest;
 
+import java.io.File;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 import static com.yeyuchunlan.pixarkbackend.constant.UserConstant.USER_LOGIN_STATE;
@@ -64,6 +72,16 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User>
 
     private static final String LOGIN_FAIL_IP_PREFIX = "pixark:loginFail:ip:";
 
+    /**
+     * 头像大小上限：2MB
+     */
+    private static final long AVATAR_MAX_SIZE = 2 * 1024 * 1024L;
+
+    /**
+     * 头像允许的扩展名
+     */
+    private static final Set<String> AVATAR_ALLOWED_EXTS = Set.of("jpg", "jpeg", "png", "gif", "webp", "bmp");
+
     @Resource
     private TransactionTemplate transactionTemplate;
 
@@ -72,6 +90,12 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User>
 
     @Resource
     private StringRedisTemplate stringRedisTemplate;
+
+    @Resource
+    private CosManager cosManager;
+
+    @Resource
+    private CosClientConfig cosClientConfig;
 
     /**
      * 用户注册
@@ -379,10 +403,89 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User>
         return user != null && UserRoleEnum.ADMIN.getValue().equals(user.getUserRole());
     }
 
+    @Override
+    public String editProfile(UserEditRequest request, MultipartFile file, User loginUser) {
+        // 1. 先校验资料，校验不过就不上传
+        String userName = request.getUserName();
+        if (StrUtil.isNotBlank(userName) && userName.length() > 30) {
+            throw new BusinessException(ErrorCode.PARAMS_ERROR, "昵称过长");
+        }
+        String userProfile = request.getUserProfile();
+        if (StrUtil.isNotBlank(userProfile) && userProfile.length() > 512) {
+            throw new BusinessException(ErrorCode.PARAMS_ERROR, "简介过长");
+        }
+        String oldAvatarUrl = loginUser.getUserAvatar();
 
+        // 2. 上传头像（可选）
+        String avatarUrl = request.getUserAvatar();
+        String uploadedKey = null;
+        if (file != null && !file.isEmpty()) {
+            uploadedKey = uploadAvatar(file, loginUser.getId());
+            avatarUrl = cosClientConfig.getHost() + "/" + uploadedKey;
+        }
 
+        // 3. 写库，失败就删掉刚上传的文件，保持 COS 与数据库一致
+        User user = new User();
+        BeanUtils.copyProperties(request, user);
+        user.setUserAvatar(avatarUrl);
+        // 强制只改登录用户自己，不信任前端传 id
+        user.setId(loginUser.getId());
+        boolean saved = false;
+        try {
+            saved = this.updateById(user);
+        } finally {
+            if (!saved && uploadedKey != null) {
+                try {
+                    cosManager.deleteObject(uploadedKey);
+                } catch (Exception e) {
+                    log.warn("回滚新上传的头像失败, key = {}", uploadedKey, e);
+                }
+            }
+        }
+        ThrowUtils.throwIf(!saved, ErrorCode.OPERATION_ERROR);
 
+        // 4. 写库成功后再删旧头像：删失败不影响本次保存
+        if (uploadedKey != null || !StrUtil.equals(avatarUrl, oldAvatarUrl)) {
+            try {
+                cosManager.deleteObjectByUrl(oldAvatarUrl);
+            } catch (Exception e) {
+                log.warn("清理旧头像失败, url = {}", oldAvatarUrl, e);
+            }
+        }
+        return avatarUrl;
+    }
 
+    /**
+     * 上传头像文件到 COS
+     *
+     * @param file   裁剪后的头像文件
+     * @param userId 登录用户 id
+     * @return COS 对象 key
+     */
+    private String uploadAvatar(MultipartFile file, long userId) {
+        ThrowUtils.throwIf(file.getSize() > AVATAR_MAX_SIZE, ErrorCode.PARAMS_ERROR, "头像大小不能超过 2MB");
+        String contentType = file.getContentType();
+        ThrowUtils.throwIf(StrUtil.isBlank(contentType) || !contentType.startsWith("image/"),
+                ErrorCode.PARAMS_ERROR, "仅支持上传图片文件");
+        String filename = file.getOriginalFilename();
+        String ext = StrUtil.isBlank(filename) ? "" : FileUtil.extName(filename).toLowerCase();
+        ThrowUtils.throwIf(!AVATAR_ALLOWED_EXTS.contains(ext), ErrorCode.PARAMS_ERROR, "图片格式不支持");
+        String key = String.format("avatar/%s/%s.%s", userId, RandomUtil.randomString(16), ext);
+        File tempFile = null;
+        try {
+            tempFile = File.createTempFile("avatar_", "." + ext);
+            file.transferTo(tempFile);
+            cosManager.putObject(key, tempFile);
+            return key;
+        } catch (Exception e) {
+            log.error("avatar upload error, key = {}", key, e);
+            throw new BusinessException(ErrorCode.SYSTEM_ERROR, "头像上传失败");
+        } finally {
+            if (tempFile != null && !tempFile.delete()) {
+                log.error("temp avatar file delete error, key = {}", key);
+            }
+        }
+    }
 
 }
 

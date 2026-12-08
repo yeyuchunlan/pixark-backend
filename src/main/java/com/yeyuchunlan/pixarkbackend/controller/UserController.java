@@ -1,19 +1,14 @@
 package com.yeyuchunlan.pixarkbackend.controller;
 
-import cn.hutool.core.io.FileUtil;
-import cn.hutool.core.util.RandomUtil;
-import cn.hutool.core.util.StrUtil;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.yeyuchunlan.pixarkbackend.annotation.AuthCheck;
 import com.yeyuchunlan.pixarkbackend.common.BaseResponse;
 import com.yeyuchunlan.pixarkbackend.common.DeleteRequest;
 import com.yeyuchunlan.pixarkbackend.common.ResultUtils;
-import com.yeyuchunlan.pixarkbackend.config.CosClientConfig;
 import com.yeyuchunlan.pixarkbackend.constant.UserConstant;
 import com.yeyuchunlan.pixarkbackend.exception.BusinessException;
 import com.yeyuchunlan.pixarkbackend.exception.ErrorCode;
 import com.yeyuchunlan.pixarkbackend.exception.ThrowUtils;
-import com.yeyuchunlan.pixarkbackend.manager.CosManager;
 import com.yeyuchunlan.pixarkbackend.manager.UserDeletionManager;
 import com.yeyuchunlan.pixarkbackend.model.dto.user.*;
 import com.yeyuchunlan.pixarkbackend.model.entity.User;
@@ -27,9 +22,7 @@ import org.springframework.web.multipart.MultipartFile;
 
 import javax.annotation.Resource;
 import javax.servlet.http.HttpServletRequest;
-import java.io.File;
 import java.util.List;
-import java.util.Set;
 
 @Slf4j
 @RestController
@@ -40,16 +33,6 @@ public class UserController {
     private UserService userService;
     @Resource
     private UserDeletionManager userDeletionManager;
-    @Resource
-    private CosManager cosManager;
-    @Resource
-    private CosClientConfig cosClientConfig;
-
-    /** 头像大小上限：2MB */
-    private static final long AVATAR_MAX_SIZE = 2 * 1024 * 1024L;
-
-    /** 头像允许的扩展名 */
-    private static final Set<String> AVATAR_ALLOWED_EXTS = Set.of("jpg", "jpeg", "png", "gif", "webp", "bmp");
 
     /**
      * 用户注册
@@ -180,97 +163,14 @@ public class UserController {
     /**
      * 编辑个人信息（登录用户修改自己的昵称 / 头像 / 简介，不能改账号、密码、角色）
      * file 可选：传了就上传新头像并覆盖请求里的 userAvatar，不传则沿用请求里的 userAvatar
-     * 顺序是校验资料 → 上传 COS → 写库：校验不过不会在 COS 留文件，写库失败会回滚刚上传的文件
      * 返回当前生效的头像 URL，前端用它刷新本地登录态
      */
     @PostMapping("/edit")
     public BaseResponse<String> editUser(@RequestPart("user") UserEditRequest userEditRequest,
                                          @RequestPart(value = "file", required = false) MultipartFile file,
                                          HttpServletRequest request) {
-        if (userEditRequest == null) {
-            throw new BusinessException(ErrorCode.PARAMS_ERROR);
-        }
-        // 1. 先校验资料，校验不过就不上传
-        String userName = userEditRequest.getUserName();
-        if (StrUtil.isNotBlank(userName) && userName.length() > 30) {
-            throw new BusinessException(ErrorCode.PARAMS_ERROR, "昵称过长");
-        }
-        String userProfile = userEditRequest.getUserProfile();
-        if (StrUtil.isNotBlank(userProfile) && userProfile.length() > 512) {
-            throw new BusinessException(ErrorCode.PARAMS_ERROR, "简介过长");
-        }
         User loginUser = userService.getLoginUser(request);
-        String oldAvatarUrl = loginUser.getUserAvatar();
-
-        // 2. 上传头像（可选）
-        String avatarUrl = userEditRequest.getUserAvatar();
-        String uploadedKey = null;
-        if (file != null && !file.isEmpty()) {
-            uploadedKey = uploadAvatar(file, loginUser.getId());
-            avatarUrl = cosClientConfig.getHost() + "/" + uploadedKey;
-        }
-
-        // 3. 写库，失败就删掉刚上传的文件，保持 COS 与数据库一致
-        User user = new User();
-        BeanUtils.copyProperties(userEditRequest, user);
-        user.setUserAvatar(avatarUrl);
-        // 强制只改登录用户自己，不信任前端传 id
-        user.setId(loginUser.getId());
-        boolean saved = false;
-        try {
-            saved = userService.updateById(user);
-        } finally {
-            if (!saved && uploadedKey != null) {
-                try {
-                    cosManager.deleteObject(uploadedKey);
-                } catch (Exception e) {
-                    log.warn("回滚新上传的头像失败, key = {}", uploadedKey, e);
-                }
-            }
-        }
-        ThrowUtils.throwIf(!saved, ErrorCode.OPERATION_ERROR);
-
-        // 4. 写库成功后再删旧头像：删失败不影响本次保存
-        if (uploadedKey != null || !StrUtil.equals(avatarUrl, oldAvatarUrl)) {
-            try {
-                cosManager.deleteObjectByUrl(oldAvatarUrl);
-            } catch (Exception e) {
-                log.warn("清理旧头像失败, url = {}", oldAvatarUrl, e);
-            }
-        }
-        return ResultUtils.success(avatarUrl);
-    }
-
-    /**
-     * 上传头像文件到 COS
-     *
-     * @param file   裁剪后的头像文件
-     * @param userId 登录用户 id
-     * @return COS 对象 key
-     */
-    private String uploadAvatar(MultipartFile file, long userId) {
-        ThrowUtils.throwIf(file.getSize() > AVATAR_MAX_SIZE, ErrorCode.PARAMS_ERROR, "头像大小不能超过 2MB");
-        String contentType = file.getContentType();
-        ThrowUtils.throwIf(StrUtil.isBlank(contentType) || !contentType.startsWith("image/"),
-                ErrorCode.PARAMS_ERROR, "仅支持上传图片文件");
-        String filename = file.getOriginalFilename();
-        String ext = StrUtil.isBlank(filename) ? "" : FileUtil.extName(filename).toLowerCase();
-        ThrowUtils.throwIf(!AVATAR_ALLOWED_EXTS.contains(ext), ErrorCode.PARAMS_ERROR, "图片格式不支持");
-        String key = String.format("avatar/%s/%s.%s", userId, RandomUtil.randomString(16), ext);
-        File tempFile = null;
-        try {
-            tempFile = File.createTempFile("avatar_", "." + ext);
-            file.transferTo(tempFile);
-            cosManager.putObject(key, tempFile);
-            return key;
-        } catch (Exception e) {
-            log.error("avatar upload error, key = {}", key, e);
-            throw new BusinessException(ErrorCode.SYSTEM_ERROR, "头像上传失败");
-        } finally {
-            if (tempFile != null && !tempFile.delete()) {
-                log.error("temp avatar file delete error, key = {}", key);
-            }
-        }
+        return ResultUtils.success(userService.editProfile(userEditRequest, file, loginUser));
     }
 
     /**

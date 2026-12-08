@@ -1,11 +1,13 @@
 package com.yeyuchunlan.pixarkbackend.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
+import com.yeyuchunlan.pixarkbackend.model.dto.user.UserEditRequest;
 import com.yeyuchunlan.pixarkbackend.model.dto.user.UserQueryRequest;
 import com.yeyuchunlan.pixarkbackend.model.entity.User;
 import com.baomidou.mybatisplus.extension.service.IService;
 import com.yeyuchunlan.pixarkbackend.model.vo.user.LoginUserVO;
 import com.yeyuchunlan.pixarkbackend.model.vo.user.UserVO;
+import org.springframework.web.multipart.MultipartFile;
 
 import javax.servlet.http.HttpServletRequest;
 import java.util.List;
@@ -106,5 +108,17 @@ public interface UserService extends IService<User> {
      * @return 是否为管理员
      */
     boolean isAdmin(User user);
+
+    /**
+     * 编辑个人资料（昵称 / 简介 / 头像）
+     * file 为空时沿用 request 里的 userAvatar；顺序是校验资料 → 上传 COS → 写库，
+     * 校验不过不会在 COS 留文件，写库失败会回滚刚上传的文件
+     *
+     * @param request   资料
+     * @param file      新头像文件，可为空
+     * @param loginUser 登录用户
+     * @return 当前生效的头像 URL
+     */
+    String editProfile(UserEditRequest request, MultipartFile file, User loginUser);
 
 }
