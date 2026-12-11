@@ -98,6 +98,10 @@ picture-batch-source:
 guest-picture:
   view-limit: 30  # 未登录用户每次查询最多返回多少张图
 
+# 公共图库游标签名密钥（HMAC-SHA256）：防止客户端篡改游标里的 offset 绕过游客限额
+picture-cursor:
+  secret: ${PICTURE_CURSOR_SECRET:pixark-cursor-dev-secret}  # 生产环境必须用环境变量覆盖
+
 # 分享页 meta 注入：前端构建产物（index.html）所在目录，后端读它注入每图 OG/JSON-LD
 pixark:
   www-root: ${WWW_ROOT:../pixark-frontend/dist}  # 本机开发相对 backend 目录；服务器由 prod 配置覆盖

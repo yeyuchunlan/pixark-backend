@@ -6,6 +6,7 @@ import com.yeyuchunlan.pixarkbackend.model.dto.picture.*;
 import com.yeyuchunlan.pixarkbackend.model.entity.Picture;
 import com.baomidou.mybatisplus.extension.service.IService;
 import com.yeyuchunlan.pixarkbackend.model.entity.User;
+import com.yeyuchunlan.pixarkbackend.model.vo.picture.PictureCursorPageVO;
 import com.yeyuchunlan.pixarkbackend.model.vo.picture.PictureVO;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -59,6 +60,19 @@ public interface PictureService extends IService<Picture> {
      * @return 图片封装对象的分页结果（包含用户信息的 VO 分页数据）
      */
     Page<PictureVO> getPictureVOPage(Page<Picture> picturePage, HttpServletRequest request);
+
+    /**
+     * 游标获取公共图库图片封装对象
+     * <p>
+     * 固定按 createTime desc, id desc 排序，用 (createTime, id) 锚定翻页位置；
+     * 不返回 total，用多取一条探测 hasMore。
+     *
+     * @param request     游标查询请求
+     * @param httpRequest HTTP 请求对象，用于填充图片作者信息
+     * @return 游标分页结果
+     */
+    PictureCursorPageVO listPublicPictureVOByCursor(PictureCursorQueryRequest request,
+                                                    HttpServletRequest httpRequest);
 
     /**
      * 校验图片

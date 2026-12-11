@@ -1,6 +1,7 @@
 package com.yeyuchunlan.pixarkbackend.service.impl;
 
 import cn.hutool.core.collection.CollUtil;
+import cn.hutool.core.date.DateUtil;
 import cn.hutool.core.util.ObjUtil;
 import cn.hutool.core.util.StrUtil;
 import cn.hutool.json.JSONUtil;
@@ -14,6 +15,7 @@ import com.yeyuchunlan.pixarkbackend.exception.ThrowUtils;
 import com.yeyuchunlan.pixarkbackend.manager.CosManager;
 import com.yeyuchunlan.pixarkbackend.manager.FileManager;
 import com.yeyuchunlan.pixarkbackend.manager.PictureBatchFetcher;
+import com.yeyuchunlan.pixarkbackend.manager.PictureCursorCodec;
 import com.yeyuchunlan.pixarkbackend.manager.upload.PictureUploadTemplate;
 import com.yeyuchunlan.pixarkbackend.model.dto.file.UploadPictureResult;
 import com.yeyuchunlan.pixarkbackend.model.dto.picture.*;
@@ -22,6 +24,7 @@ import com.yeyuchunlan.pixarkbackend.model.entity.Space;
 import com.yeyuchunlan.pixarkbackend.model.entity.User;
 import com.yeyuchunlan.pixarkbackend.model.enums.PictureBatchSourceEnum;
 import com.yeyuchunlan.pixarkbackend.model.enums.PictureReviewStatusEnum;
+import com.yeyuchunlan.pixarkbackend.model.vo.picture.PictureCursorPageVO;
 import com.yeyuchunlan.pixarkbackend.model.vo.picture.PictureVO;
 import com.yeyuchunlan.pixarkbackend.model.vo.user.UserVO;
 import com.yeyuchunlan.pixarkbackend.service.PictureService;
@@ -69,6 +72,8 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
     private CosClientConfig cosClientConfig;
     @Resource
     private PictureBatchFetcher pictureBatchFetcher;
+    @Resource
+    private PictureCursorCodec pictureCursorCodec;
     @Resource
     private SpaceService spaceService;
     @Resource
@@ -382,6 +387,59 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
         // 将填充好用户信息的 VO 列表设置到分页对象中
         pictureVOPage.setRecords(pictureVOList);
         return pictureVOPage;
+    }
+
+    /**
+     * 游标获取公共图库图片封装对象
+     *
+     * @param request     游标查询请求
+     * @param httpRequest HTTP 请求对象
+     * @return 游标分页结果
+     */
+    @Override
+    public PictureCursorPageVO listPublicPictureVOByCursor(PictureCursorQueryRequest request,
+                                                          HttpServletRequest httpRequest) {
+        int size = request.getSize();
+        ThrowUtils.throwIf(size < 1 || size > 20, ErrorCode.PARAMS_ERROR);
+        PictureCursorCodec.Cursor cursor = pictureCursorCodec.decode(request.getCursor());
+
+        // 复用分页接口的筛选条件构建，不设 sortField，排序在下面固定
+        PictureQueryRequest filter = new PictureQueryRequest();
+        filter.setSearchText(request.getSearchText());
+        filter.setCategory(request.getCategory());
+        filter.setTags(request.getTags());
+        filter.setUserId(request.getUserId());
+        filter.setReviewStatus(PictureReviewStatusEnum.PASS.getValue());
+        filter.setNullSpaceId(true);
+        QueryWrapper<Picture> queryWrapper = getQueryWrapper(filter);
+
+        // keyset 锚点：上一页最后一条之后的数据（createTime 相同再按 id 比较）
+        if (cursor.getId() != null) {
+            queryWrapper.and(wrapper -> wrapper.lt("createTime", cursor.getCreateTime())
+                    .or(orWrapper -> orWrapper.eq("createTime", cursor.getCreateTime())
+                            .lt("id", cursor.getId())));
+        }
+        queryWrapper.orderByDesc("createTime").orderByDesc("id");
+
+        // 多取一条探测 hasMore，关闭 count
+        Page<Picture> probePage = page(new Page<>(1, size + 1, false), queryWrapper);
+        List<Picture> rows = probePage.getRecords();
+        boolean hasMore = rows.size() > size;
+        List<Picture> pageRows = hasMore ? rows.subList(0, size) : rows;
+
+        Page<Picture> picturePage = new Page<>(1, size, false);
+        picturePage.setRecords(pageRows);
+        List<PictureVO> records = getPictureVOPage(picturePage, httpRequest).getRecords();
+
+        PictureCursorPageVO pageVO = new PictureCursorPageVO();
+        pageVO.setRecords(records);
+        pageVO.setHasMore(hasMore);
+        if (hasMore && !records.isEmpty()) {
+            Picture last = pageRows.get(pageRows.size() - 1);
+            pageVO.setNextCursor(pictureCursorCodec.encode(DateUtil.formatDateTime(last.getCreateTime()),
+                    last.getId(), cursor.getOffset() + pageRows.size()));
+        }
+        return pageVO;
     }
 
 

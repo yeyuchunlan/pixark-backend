@@ -14,13 +14,14 @@ import com.yeyuchunlan.pixarkbackend.exception.BusinessException;
 import com.yeyuchunlan.pixarkbackend.exception.ErrorCode;
 import com.yeyuchunlan.pixarkbackend.exception.ThrowUtils;
 import com.yeyuchunlan.pixarkbackend.manager.PictureCacheManager;
+import com.yeyuchunlan.pixarkbackend.manager.PictureCursorCodec;
 import com.yeyuchunlan.pixarkbackend.model.dto.picture.*;
 import com.yeyuchunlan.pixarkbackend.model.entity.Picture;
 import com.yeyuchunlan.pixarkbackend.model.entity.Space;
 import com.yeyuchunlan.pixarkbackend.model.entity.User;
-import com.yeyuchunlan.pixarkbackend.model.enums.PictureReviewStatusEnum;
 import com.yeyuchunlan.pixarkbackend.model.vo.picture.AiPictureInfoTaskVO;
 import com.yeyuchunlan.pixarkbackend.model.vo.picture.ImageSearchTaskVO;
+import com.yeyuchunlan.pixarkbackend.model.vo.picture.PictureCursorPageVO;
 import com.yeyuchunlan.pixarkbackend.model.vo.picture.PictureTagCategory;
 import com.yeyuchunlan.pixarkbackend.model.vo.picture.PictureUploadConfigVO;
 import com.yeyuchunlan.pixarkbackend.model.vo.picture.PictureVO;
@@ -51,6 +52,8 @@ public class PictureController {
     private ImageSearchTaskService imageSearchTaskService;
     @Resource
     private PictureCacheManager pictureCacheManager;
+    @Resource
+    private PictureCursorCodec pictureCursorCodec;
     @Resource
     private GuestPictureProperties guestPictureProperties;
     @Resource
@@ -178,8 +181,8 @@ public class PictureController {
     }
 
     /**
-     * 分页获取图片列表（封装类）
-     * 公共图库（spaceId 为 null）走缓存，私有空间直接查库
+     * 分页获取私有空间图片列表（封装类）
+     * 公共图库请走下面的游标接口
      */
     @PostMapping("/list/page/vo")
     public BaseResponse<Page<PictureVO>> listPictureVOByPage(@RequestBody PictureQueryRequest pictureQueryRequest,
@@ -189,58 +192,57 @@ public class PictureController {
         long size = pictureQueryRequest.getPageSize();
         // 限制爬虫
         ThrowUtils.throwIf(size > 20, ErrorCode.PARAMS_ERROR);
-        // 空间权限校验
         Long spaceId = pictureQueryRequest.getSpaceId();
-        if (spaceId == null) {
-            // 公开图库：普通用户默认只能查看已过审的公开数据
-            pictureQueryRequest.setReviewStatus(PictureReviewStatusEnum.PASS.getValue());
-            pictureQueryRequest.setNullSpaceId(true);
-        } else {
-            // 私有空间：不缓存，直接查库
-            User loginUser = userService.getLoginUser(request);
-            Space space = spaceService.getById(spaceId);
-            ThrowUtils.throwIf(space == null, ErrorCode.NOT_FOUND_ERROR, "空间不存在");
-            if (!loginUser.getId().equals(space.getUserId())) {
-                throw new BusinessException(ErrorCode.NO_AUTH_ERROR, "没有空间权限");
-            }
-            // 私有空间直接查库，不走缓存
-            Page<Picture> picturePage = pictureService.page(new Page<>(current, size),
-                    pictureService.getQueryWrapper(pictureQueryRequest));
-            return ResultUtils.success(pictureService.getPictureVOPage(picturePage, request));
+        ThrowUtils.throwIf(spaceId == null, ErrorCode.PARAMS_ERROR, "spaceId 不能为空");
+        // 空间权限校验
+        User loginUser = userService.getLoginUser(request);
+        Space space = spaceService.getById(spaceId);
+        ThrowUtils.throwIf(space == null, ErrorCode.NOT_FOUND_ERROR, "空间不存在");
+        if (!loginUser.getId().equals(space.getUserId())) {
+            throw new BusinessException(ErrorCode.NO_AUTH_ERROR, "没有空间权限");
         }
-        // === 以下为公共图库缓存逻辑（本地 -> Redis -> DB 三级，交由 PictureCacheManager 编排）===
-        String cacheKey = pictureCacheManager.buildCacheKey(pictureQueryRequest);
-        Page<PictureVO> cachedPage = pictureCacheManager.getCachePage(cacheKey);
-        if (cachedPage != null) {
-            return ResultUtils.success(limitForGuest(cachedPage, current, size, request));
-        }
-        // 缓存未命中：查询数据库并回写缓存
+        // 私有空间直接查库，不走缓存
         Page<Picture> picturePage = pictureService.page(new Page<>(current, size),
                 pictureService.getQueryWrapper(pictureQueryRequest));
-        Page<PictureVO> pictureVOPage = pictureService.getPictureVOPage(picturePage, request);
-        pictureCacheManager.putCachePage(cacheKey, pictureVOPage);
-        return ResultUtils.success(limitForGuest(pictureVOPage, current, size, request));
+        return ResultUtils.success(pictureService.getPictureVOPage(picturePage, request));
+    }
+
+    /**
+     * 游标获取公共图库图片列表（封装类）
+     * 固定按 createTime desc, id desc 排序；游客在返回前按额度裁剪
+     */
+    @PostMapping("/list/cursor/vo")
+    public BaseResponse<PictureCursorPageVO> listPublicPictureVOByCursor(
+            @RequestBody PictureCursorQueryRequest pictureCursorQueryRequest,
+            HttpServletRequest request) {
+        boolean guest = request.getSession().getAttribute(UserConstant.USER_LOGIN_STATE) == null;
+        String cacheKey = pictureCacheManager.buildCursorCacheKey(pictureCursorQueryRequest);
+        PictureCursorPageVO cachedPage = pictureCacheManager.getCursorPage(cacheKey);
+        if (cachedPage != null) {
+            return ResultUtils.success(guest ? limitForGuestCursor(cachedPage, pictureCursorQueryRequest.getCursor()) : cachedPage);
+        }
+        PictureCursorPageVO page = pictureService.listPublicPictureVOByCursor(pictureCursorQueryRequest, request);
+        pictureCacheManager.putCursorPage(cacheKey, page);
+        return ResultUtils.success(guest ? limitForGuestCursor(page, pictureCursorQueryRequest.getCursor()) : page);
     }
 
     /**
      * 游客每次查询只能拿到公共图库的前 N 张（N 配在 guest-picture.view-limit）。
-     * 换筛选条件或排序会开启新的一次查询，额度随之重置。
-     * 整页照常查询、照常进缓存，只在返回前裁 records，因此游客与登录用户共用同一条缓存；
-     * 两个调用方拿到的都是新实例（缓存走反序列化、回源走新建），原地裁不会污染缓存。
+     * 额度按游标里的累计条数计算；缓存里存的是未裁剪整页，
+     * 命中后裁剪的是反序列化新实例，不影响缓存。
      */
-    private Page<PictureVO> limitForGuest(Page<PictureVO> page, long current, long size, HttpServletRequest request) {
-        if (request.getSession().getAttribute(UserConstant.USER_LOGIN_STATE) != null) {
-            return page;
-        }
+    private PictureCursorPageVO limitForGuestCursor(PictureCursorPageVO page, String cursor) {
+        int offset = pictureCursorCodec.decode(cursor).getOffset();
+        long allow = guestPictureProperties.getViewLimit() - offset;
         List<PictureVO> records = page.getRecords();
-        if (records == null || records.isEmpty()) {
+        if (records == null || records.isEmpty() || records.size() <= allow) {
             return page;
         }
-        int allow = (int) Math.max(0, guestPictureProperties.getViewLimit() - (current - 1) * size);
-        if (allow < records.size()) {
-            page.setRecords(new ArrayList<>(records.subList(0, allow)));
-        }
-        return page;
+        PictureCursorPageVO limitedPage = new PictureCursorPageVO();
+        limitedPage.setRecords(allow <= 0 ? new ArrayList<>() : new ArrayList<>(records.subList(0, (int) allow)));
+        limitedPage.setTruncated(true);
+        limitedPage.setHasMore(false);
+        return limitedPage;
     }
 
     /**
